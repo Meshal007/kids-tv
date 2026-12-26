@@ -66,15 +66,16 @@ function parseLink(text) {
 }
 // يرجع معلومات المقطع، أو bad إذا كان محذوفًا أو يمنع التشغيل خارج يوتيوب.
 async function info(id) {
-  const r = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id));
+  const r = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/shorts/' + id));
   if ([400, 401, 403, 404].includes(r.status)) return { bad: true };
   if (!r.ok) throw new Error('http ' + r.status);
   const j = await r.json();
-  return { title: j.title, ch: j.author_name };
+  // رابط shorts يرجع المقاس الحقيقي، فنعرف منه المقاطع الطولية.
+  return { title: j.title, ch: j.author_name, tall: j.height > j.width };
 }
 async function refresh() {
   const old = Date.now() - 7 * 864e5;
-  for (const v of [...S.videos, ...S.pending].filter((v) => (v.at || 0) < old)) {
+  for (const v of [...S.videos, ...S.pending].filter((v) => (v.at || 0) < old || v.tall === undefined)) {
     try {
       const i = await info(v.id);
       if (i.bad) v.bad = true; else Object.assign(v, i, { bad: false });
@@ -148,26 +149,37 @@ function settle() {
   if (!n || n.id === view.id) return;
   if (blocked(kid())) return go('end');
   view.id = n.id; now = { v: n, counted: false, over: 0 };
-  place(); heart(); peak = 0;
+  layout(); heart(); peak = 0;
   player?.loadVideoById?.(n.id);
 }
 function heart() {
   const on = (S.fav[kid().id] || []).includes(view.id), b = $('love');
   press(b, on); b.querySelector('svg').setAttribute('fill', on ? '#FF5A6E' : 'none');
+  const asked = S.requests.some((r) => r.kid === kid().id && r.id === view.id), l = $('like');
+  l.disabled = asked; l.textContent = asked ? 'وصل' : 'مثله'; l.setAttribute('aria-label', asked ? 'وصل طلبك لأهلك' : 'أبي مثل هذا');
 }
 // يحسب مقاس الفيديو حسب الشاشة الفعلية، ويعيد الحساب عند تدوير الجوال أو فتحه وطيه.
 function layout() {
   if (view.name !== 'play') return;
   const f = $('feed'), W = innerWidth, H = innerHeight, max = !!view.max;
   const c = getComputedStyle($('safe')), [sT, sR, sB, sL] = ['Top', 'Right', 'Bottom', 'Left'].map((k) => parseFloat(c['padding' + k]) || 0);
-  const turn = max && W / H < 0.7, wide = turn || W > H, vw = turn ? H : W, vh = turn ? W : H;
-  const top = max ? (wide ? 0 : sT) : 64 + sT, bottom = wide ? (turn ? 0 : sB) : (max ? 84 : 100) + sB;
-  const rail = wide ? (max ? 64 : 92) + (turn ? sB : sR) : 0, lead = wide ? (turn ? sT : sL) : 0;
-  const text = max || vh < 480 ? 0 : 136;
-  const w = Math.floor(Math.min(vw - rail - lead, (vh - top - bottom - text) * 16 / 9));
-  f.className = [max && 'max', turn && 'turn', wide && 'wide', !text && 'bare'].filter(Boolean).join(' ');
+  const tall = !!view.list.find((v) => v.id === view.id)?.tall;
+  const turn = max && !tall && W / H < 0.7, wide = turn || W > H, vw = turn ? H : W, vh = turn ? W : H;
+  // المقطع العريض: الأزرار تحته أو جنبه. المقطع الطولي: يملأ الارتفاع والأزرار في عمود جنبه.
+  const geo = (t) => {
+    const side = wide || t, small = max || t;
+    const top = small ? (turn ? 0 : sT) : 64 + sT, bottom = side ? (turn ? 0 : sB) : (max ? 84 : 100) + sB;
+    const rail = side ? (small ? 64 : 92) + (turn ? sB : sR) : 0, lead = side ? (turn ? sT : sL) : 0;
+    const text = small || vh < 480 ? 0 : 136, W1 = vw - rail - lead, H1 = vh - top - bottom - text, q = t ? 9 / 16 : 16 / 9;
+    const w = Math.floor(Math.max(t ? 200 : 0, Math.min(W1, H1 * q)));
+    return { top, bottom, rail, lead, text, w, h: Math.min(Math.floor(w / q), H1) };
+  };
+  const put = (el, g) => { for (const k of ['top', 'bottom', 'rail', 'lead', 'w', 'h']) el.style.setProperty('--' + k, g[k] + 'px'); };
+  const flat = geo(false), high = geo(true), cur = tall ? high : flat;
+  f.className = [(max || tall) && 'max', tall && 'tall', turn && 'turn', (wide || tall) && 'wide'].filter(Boolean).join(' ');
   Object.assign(f.style, { width: vw + 'px', height: vh + 'px' });
-  for (const [k, v] of Object.entries({ top, bottom, rail, lead, w, h: Math.floor(w * 9 / 16) })) f.style.setProperty('--' + k, v + 'px');
+  put(f, cur);
+  document.querySelectorAll('.slide').forEach((el, n) => { const g = view.list[n].tall ? high : flat; put(el, g); el.classList.toggle('bare', !g.text); });
   const sc = $('sc'); peak = 0;
   sc.scrollTo({ top: view.list.findIndex((v) => v.id === view.id) * sc.clientHeight, behavior: 'instant' });
   place();
@@ -282,8 +294,8 @@ ${list.length ? `<div class="grid">${list.map((v) => `<button class="vid" data-a
 <div class="about"><h1 class="two" dir="auto">${esc(v.title)}</h1><p>من يوتيوب، قناة ${esc(v.ch)}</p><button class="ask" data-a="ask" ${asked ? 'disabled' : ''}>${asked ? 'وصل طلبك لأهلك' : 'أبي مثل هذا'}</button></div></section>`; }).join('')}
 <div id="stage"><div id="yt"></div></div></div>
 <div class="topbar"><button class="chip row" data-a="home">${ICON.back} رجوع</button><strong id="left">باقي ${minutes(Math.floor(left(k) / 60))}</strong></div>
-<div class="ctl"><button id="love" data-a="love" aria-label="أحب هذا المقطع"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#FF5A6E" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20Z"/></svg></button>
-<button class="big" id="pp" data-a="toggle" aria-label="تشغيل">${ICON.play}</button>${two ? `<button id="nx" data-a="step" data-v="1" aria-label="الفيديو التالي">${ICON.down}</button>` : ''}<button id="fs" data-a="full" aria-label="تكبير الشاشة">${ICON.full}</button></div>
+<div class="ctl"><button id="bk" data-a="home" aria-label="رجوع">${ICON.back}</button><button id="love" data-a="love" aria-label="أحب هذا المقطع"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#FF5A6E" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20Z"/></svg></button>
+<button class="big" id="pp" data-a="toggle" aria-label="تشغيل">${ICON.play}</button>${two ? `<button id="nx" data-a="step" data-v="1" aria-label="الفيديو التالي">${ICON.down}</button>` : ''}<button id="like" data-a="ask">مثله</button><button id="fs" data-a="full" aria-label="تكبير الشاشة">${ICON.full}</button></div>
 <button class="btn gold" id="snd" data-a="sound" hidden>شغّل الصوت</button></div><div id="safe" aria-hidden="true"></div>`;
   },
 
@@ -440,7 +452,11 @@ const A = {
     if (i < 0) f.push(view.id); else f.splice(i, 1);
     save(); heart();
   },
-  ask: (_, b) => { S.requests.push({ kid: kid().id, id: view.id }); save(); b.disabled = true; b.textContent = 'وصل طلبك لأهلك'; },
+  ask: () => {
+    S.requests.push({ kid: kid().id, id: view.id }); save(); heart();
+    const b = document.querySelector(`.slide[data-i="${view.list.findIndex((v) => v.id === view.id)}"] .ask`);
+    b.disabled = true; b.textContent = 'وصل طلبك لأهلك';
+  },
   seen: (v) => { S.requests.splice(+v, 1); save(); draw(); },
   pause: () => { S.paused = !S.paused; save(); draw(); },
   tk: (v, b) => { const i = view.kids.indexOf(v); if (i < 0) view.kids.push(v); else view.kids.splice(i, 1); press(b, i < 0); },
@@ -477,6 +493,7 @@ const F = {
   find: async (d) => {
     const p = parseLink(d.link);
     const fail = (err) => { stopPlayer(); view = { name: 'add', link: d.link, err }; draw(); };
+    if (/tiktok\.com/i.test(d.link)) return fail('شروط تيك توك ما تسمح باستخدامه لأقل من 13 سنة، فما نضيفه هنا. ابحث عن نفس المقطع في يوتيوب Shorts.');
     if (!p) return fail('هذا مو رابط مقطع من يوتيوب. افتح المقطع، واضغط مشاركة، ثم انسخ الرابط.');
     if (p.mix) return fail('هذي قائمة Mix يغيّرها يوتيوب تلقائيًا، فما نقدر نثبّتها. انسخ رابط كل مقطع لحاله.');
     if (p.id && known(p.id)) return fail('هذا المقطع موجود في المكتبة.');
