@@ -9,12 +9,17 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const dayKey = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 const thumb = (id) => 'https://i.ytimg.com/vi/' + encodeURIComponent(id) + '/mqdefault.jpg';
+// نوع المقطع من رقمه: يوتيوب 11 حرفًا، وتيك توك يبدأ بـ tt، وفيديو العائلة يبدأ بـ fm.
+const kindOf = (id) => /^tt\d{15,22}$/.test(id) ? 'tt' : /^fm\w{10,}$/.test(id) ? 'fm' : 'yt';
+const BLANK = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9"><rect width="16" height="9" fill="#2A4A7F"/><path d="M6.500 2.700v3.600l3.200-1.800z" fill="#FFB703"/></svg>');
+const pic = (v) => kindOf(v.id) === 'yt' ? thumb(v.id) : /^data:image\/jpeg;base64,[\w+/=]+$/.test(v.th || '') ? v.th : BLANK;
+const from = (v) => kindOf(v.id) === 'fm' ? 'فيديو العائلة' : (kindOf(v.id) === 'tt' ? 'من تيك توك، ' : 'من يوتيوب، قناة ') + v.ch;
 const num = (n, one, two, few, many) => n === 1 ? one : n === 2 ? two : n >= 3 && n <= 10 ? n + ' ' + few : n + ' ' + many;
 const minutes = (n) => n === 0 ? 'أقل من دقيقة' : num(n, 'دقيقة', 'دقيقتين', 'دقائق', 'دقيقة');
 
 let S = load();
 let view = { name: S ? 'home' : 'setup' };
-let player = null, ticker = null, unsaved = 0, hiddenAt = 0;
+let player = null, ytP = null, alt = null, ytBusy = false, ticker = null, unsaved = 0, hiddenAt = 0;
 
 function load() {
   try { const d = JSON.parse(localStorage.getItem(KEY)); return d && d.v === 1 ? d : null; } catch { return null; }
@@ -75,13 +80,51 @@ async function info(id) {
 }
 async function refresh() {
   const old = Date.now() - 7 * 864e5;
-  for (const v of [...S.videos, ...S.pending].filter((v) => (v.at || 0) < old || v.tall === undefined)) {
+  for (const v of [...S.videos, ...S.pending].filter((v) => kindOf(v.id) === 'yt' && ((v.at || 0) < old || v.tall === undefined))) {
     try {
       const i = await info(v.id);
       if (i.bad) v.bad = true; else Object.assign(v, i, { bad: false });
       v.at = Date.now(); save();
     } catch { return; }
   }
+}
+
+// ---------- تيك توك ----------
+async function shrink(blob) {
+  const b = await createImageBitmap(blob), c = document.createElement('canvas');
+  c.width = 320; c.height = Math.round(320 * b.height / b.width); c.getContext('2d').drawImage(b, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.7);
+}
+async function tikInfo(text) {
+  const url = (String(text).match(/https?:\/\/\S+/) || ['https://' + String(text).trim()])[0].split('?')[0];
+  const r = await fetch('https://www.tiktok.com/oembed?url=' + encodeURIComponent(url));
+  const j = r.ok ? await r.json() : {}, id = String(j.embed_product_id || url.match(/\/(?:video|photo|v)\/(\d{15,22})/)?.[1] || '');
+  if (!r.ok || !/^\d{15,22}$/.test(id)) return { bad: true, short: /\/\/(vm|vt|lite)\.|\/t\//.test(url) };
+  let th; try { th = await shrink(await (await fetch(j.thumbnail_url)).blob()); } catch {}
+  return { id: 'tt' + id, title: (j.title || '').slice(0, 120), ch: j.author_name || 'تيك توك', tall: !(j.width > j.height), th };
+}
+
+// ---------- فيديوهات العائلة (محفوظة في الجهاز فقط) ----------
+async function files(mode, fn) {
+  const d = await new Promise((ok, no) => { const q = indexedDB.open('kids-tv', 1); q.onupgradeneeded = () => q.result.createObjectStore('files'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+  try {
+    return await new Promise((ok, no) => { const t = d.transaction('files', mode), q = fn(t.objectStore('files')); t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error); });
+  } finally { d.close(); }
+}
+const dropFile = (id) => files('readwrite', (s) => s.delete(id)).catch(() => {});
+async function tidy() {
+  try { for (const id of await files('readonly', (s) => s.getAllKeys())) if (!S.videos.some((v) => v.id === id)) await dropFile(id); } catch {}
+}
+function probe(file) {
+  return new Promise((done) => {
+    const v = document.createElement('video'), url = URL.createObjectURL(file); let out = null, t = 0;
+    const end = () => { clearTimeout(t); URL.revokeObjectURL(url); v.removeAttribute('src'); done(out); };
+    t = setTimeout(end, 8000);
+    v.muted = v.playsInline = true; v.preload = 'auto';
+    v.onloadedmetadata = () => { if (!v.videoWidth) return end(); out = { tall: v.videoHeight > v.videoWidth }; v.currentTime = Math.min(1, (v.duration || 1) / 4); };
+    v.onseeked = () => { try { const c = document.createElement('canvas'); c.width = 320; c.height = Math.round(320 * v.videoHeight / v.videoWidth); c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); out.th = c.toDataURL('image/jpeg', 0.7); } catch {} end(); };
+    v.onerror = end; v.src = url; v.load();
+  });
 }
 
 // ---------- مشغل يوتيوب ----------
@@ -100,8 +143,8 @@ function stopPlayer() {
   clearInterval(ticker); ticker = null;
   if (unsaved) { unsaved = 0; save(); }
   if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-  try { player?.destroy(); } catch {}
-  player = null;
+  for (const p of new Set([player, ytP, alt])) try { p?.destroy(); } catch {}
+  player = ytP = alt = null; ytBusy = false;
 }
 async function mount(opts) {
   const mine = view;
@@ -150,7 +193,7 @@ function settle() {
   if (blocked(kid())) return go('end');
   view.id = n.id; now = { v: n, counted: false, over: 0 };
   layout(); heart(); peak = 0;
-  player?.loadVideoById?.(n.id);
+  show(n);
 }
 function heart() {
   const on = (S.fav[kid().id] || []).includes(view.id), b = $('love');
@@ -184,6 +227,94 @@ function layout() {
   sc.scrollTo({ top: view.list.findIndex((v) => v.id === view.id) * sc.clientHeight, behavior: 'instant' });
   place();
 }
+// ثلاثة مشغلات بنفس الأوامر: يوتيوب، وتيك توك، وفيديو العائلة. واحد منها فقط يشتغل.
+function onState(d) {
+  const k = kid(), pp = $('pp');
+  if (pp && d !== 3) { pp.innerHTML = d === 1 ? ICON.stop : ICON.play; pp.setAttribute('aria-label', d === 1 ? 'إيقاف مؤقت' : 'تشغيل'); }
+  if (d === 1 && !now.counted) { now.counted = true; fails = 0; const p = logOf(k).plays, id = now.v.id; p[id] = (p[id] || 0) + 1; save(); }
+  if (d === 0 && now.counted) {
+    if (blocked(k)) go('end');
+    else if (k.auto !== false && near(1)) step(1);
+    else go('done', { id: view.id, q: view.q });
+  }
+}
+function onFail(code, gone) {
+  const n = near(1);
+  if (gone) { now.v.bad = true; save(); }
+  // مقطع واحد معطل نتخطاه. إذا تعطل مقطعان ورا بعض فالمشكلة غالبًا من الإنترنت.
+  if (n && ++fails < 2) step(1); else { fails = 0; go('home'); }
+  toast('مقطع ما اشتغل، رمز الخطأ ' + code);
+}
+// المتصفح أحيانًا يمنع التشغيل بالصوت، فنبدأ بدون صوت ونعرض زر الصوت.
+function quiet(t) {
+  if (view.name !== 'play' || now !== t || t.counted || !player?.mute) return;
+  try { player.mute(); player.playVideo(); } catch {}
+  $('snd').hidden = false;
+}
+function show(v) {
+  const mine = view, t = now;
+  try { alt?.destroy(); } catch {}
+  alt = null; $('snd').hidden = true;
+  const kind = kindOf(v.id);
+  $('ytw').hidden = kind !== 'yt';
+  if (kind !== 'yt') {
+    try { ytP?.pauseVideo?.(); } catch {}
+    alt = player = kind === 'tt' ? tikPlayer(v) : filePlayer(v);
+    if (kind === 'tt') setTimeout(quiet, 5000, t);
+    return;
+  }
+  player = ytP;
+  if (ytP?.loadVideoById) { ytP.loadVideoById(v.id); $('snd').hidden = !ytP.isMuted?.(); setTimeout(quiet, 2500, t); return; }
+  if (ytP || ytBusy) return;
+  ytBusy = true;
+  const mineYt = () => view === mine && kindOf(now.v.id) === 'yt';
+  mount({
+    videoId: v.id, playerVars: { autoplay: 1, controls: 0, fs: 0, disablekb: 1, iv_load_policy: 3 },
+    events: {
+      onReady: (e) => {
+        if (view !== mine) return;
+        if (!mineYt()) return e.target.pauseVideo();
+        if (now.v.id !== v.id) e.target.loadVideoById(now.v.id);
+        setTimeout(quiet, 2500, now);
+      },
+      onStateChange: (e) => { if (mineYt()) onState(e.data); else if (view === mine && e.data === 1) e.target.pauseVideo(); },
+      onError: (e) => { if (mineYt()) onFail(e.data, [2, 100, 101, 150].includes(e.data)); }
+    }
+  }).then((p) => { if (view !== mine) return; ytBusy = false; ytP = p; if (kindOf(view.id) !== 'yt') player = alt; });
+}
+function tikPlayer(v) {
+  const f = document.createElement('iframe'), t = now; let state = -1;
+  f.src = 'https://www.tiktok.com/player/v1/' + v.id.slice(2) + '?autoplay=1&controls=0&rel=0&music_info=0&description=0&closed_caption=0&native_context_menu=0';
+  f.allow = 'autoplay; encrypted-media'; f.title = 'تيك توك';
+  const say = (type) => f.contentWindow?.postMessage({ type, 'x-tiktok-player': true }, 'https://www.tiktok.com');
+  const hear = (e) => {
+    if (e.source !== f.contentWindow || e.origin !== 'https://www.tiktok.com' || now !== t) return;
+    let d = e.data; try { if (typeof d === 'string') d = JSON.parse(d); } catch { return; }
+    if (!d?.['x-tiktok-player']) return;
+    if (d.type === 'onPlayerReady') say('play');
+    if (d.type === 'onStateChange') { state = d.value; onState(state); }
+    if (d.type === 'onPlayerError') { const c = d.value?.errorCode; if (c === 3002) quiet(t); else { onFail(c || 'تيك توك', c === 1001); if (c === 2005) toast('تيك توك رفض التشغيل مؤقتًا. جرّبه بعد شوي.'); } }
+  };
+  addEventListener('message', hear);
+  $('alt').replaceChildren(f);
+  return { getPlayerState: () => state, playVideo: () => say('play'), pauseVideo: () => say('pause'), mute: () => say('mute'), unMute: () => say('unMute'), destroy: () => { removeEventListener('message', hear); f.remove(); } };
+}
+function filePlayer(v) {
+  const el = document.createElement('video'), t = now; let url = '', dead = false;
+  const api = { getPlayerState: () => el.ended ? 0 : el.paused ? 2 : 1, playVideo: () => el.play().catch(() => {}), pauseVideo: () => el.pause(), mute: () => { el.muted = true; }, unMute: () => { el.muted = false; }, destroy: () => { dead = true; el.pause(); el.removeAttribute('src'); el.load(); el.remove(); if (url) URL.revokeObjectURL(url); } };
+  const on = (name, d) => el.addEventListener(name, () => { if (!dead && now === t) onState(d); });
+  el.playsInline = true; el.setAttribute('playsinline', ''); on('playing', 1); on('pause', 2); on('ended', 0);
+  el.addEventListener('click', () => A.toggle());
+  el.addEventListener('error', () => { if (!dead && now === t) onFail('ملف', false); });
+  $('alt').replaceChildren(el);
+  files('readonly', (s) => s.get(v.id)).then((b) => {
+    if (dead) return;
+    if (!b) return onFail('الملف غير موجود', true);
+    el.src = url = URL.createObjectURL(b);
+    el.play().catch(() => { if (!dead) quiet(t); });
+  }).catch(() => { if (!dead) onFail('التخزين', false); });
+  return api;
+}
 function play(v, q) {
   const k = kid();
   if (blocked(k)) return go('end');
@@ -195,39 +326,7 @@ function play(v, q) {
     clearTimeout(settleT); settleT = setTimeout(settle, 110); }, { passive: true });
   layout();
   now = { v, counted: false, over: 0 };
-  mount({
-    videoId: v.id, playerVars: { autoplay: 1, controls: 0, fs: 0, disablekb: 1, iv_load_policy: 3 },
-    events: {
-      // المتصفح أحيانًا يمنع التشغيل بالصوت، فنبدأ بدون صوت ونعرض زر الصوت تحت الفيديو.
-      onReady: (e) => {
-        if (view === mine && now.v.id !== v.id) e.target.loadVideoById(now.v.id);
-        setTimeout(() => {
-          if (view !== mine || now.counted) return;
-          try { e.target.mute(); e.target.playVideo(); } catch {}
-          const b = document.getElementById('snd'); if (b) b.hidden = false;
-        }, 2500);
-      },
-      onStateChange: (e) => {
-        if (view !== mine) return;
-        const pp = document.getElementById('pp');
-        if (pp && e.data !== 3) { pp.innerHTML = e.data === 1 ? ICON.stop : ICON.play; pp.setAttribute('aria-label', e.data === 1 ? 'إيقاف مؤقت' : 'تشغيل'); }
-        if (e.data === 1 && !now.counted) { now.counted = true; fails = 0; const p = logOf(k).plays, id = now.v.id; p[id] = (p[id] || 0) + 1; save(); }
-        if (e.data === 0 && now.counted) {
-          if (blocked(k)) go('end');
-          else if (k.auto !== false && near(1)) step(1);
-          else go('done', { id: view.id, q: view.q });
-        }
-      },
-      onError: (e) => {
-        if (view !== mine) return;
-        const gone = [2, 100, 101, 150].includes(e.data), n = near(1);
-        if (gone) { now.v.bad = true; save(); }
-        // مقطع واحد معطل نتخطاه. إذا تعطل مقطعان ورا بعض فالمشكلة غالبًا من الإنترنت.
-        if (n && ++fails < 2) step(1); else { fails = 0; go('home'); }
-        toast('مقطع ما اشتغل، رمز الخطأ ' + e.data);
-      }
-    }
-  });
+  show(v);
   ticker = setInterval(() => {
     let on = false, live = !!now.v.live;
     try { on = player?.getPlayerState?.() === 1; live ||= !!player?.getVideoData?.().isLive; } catch {}
@@ -285,14 +384,14 @@ const V = {
 ${S.kids.length > 1 ? `<div class="row wrapw">${S.kids.map((x) => `<button class="chip" data-a="who" data-v="${x.id}" aria-pressed="${x.id === k.id}">${esc(x.name)}</button>`).join('')}</div>` : ''}
 <div class="card time"><div class="row between"><span>باقي من وقتك اليوم</span><span>${minutes(Math.floor(l / 60))}</span></div><div class="bar"><i style="width:${Math.round(l / (k.mins * 60) * 100)}%"></i></div></div>
 ${cats.length > 1 ? `<div class="row wrapw">${['الكل', ...cats].map((c) => `<button class="chip" data-a="tab" data-v="${c}" aria-pressed="${c === tab}">${c}</button>`).join('')}</div>` : ''}
-${list.length ? `<div class="grid">${list.map((v) => `<button class="vid" data-a="play" data-v="${v.id}"><img src="${thumb(v.id)}" alt="" loading="lazy"><span class="two" dir="auto">${esc(v.title)}</span></button>`).join('')}</div>` : '<div class="card"><h2>ما فيه فيديوهات إلى الآن</h2><p>اطلب من أهلك يضيفون لك.</p></div>'}</main>`;
+${list.length ? `<div class="grid">${list.map((v) => `<button class="vid" data-a="play" data-v="${v.id}"><img src="${esc(pic(v))}" alt="" loading="lazy"><span class="two" dir="auto">${esc(v.title)}</span></button>`).join('')}</div>` : '<div class="card"><h2>ما فيه فيديوهات إلى الآن</h2><p>اطلب من أهلك يضيفون لك.</p></div>'}</main>`;
   },
 
   play: () => {
     const k = kid(), l = view.list ??= queue(), two = l.length > 1;
-    return `<div id="feed"><div id="sc">${l.map((v, i) => { const asked = S.requests.some((r) => r.kid === k.id && r.id === v.id); return `<section class="slide" data-i="${i}"><div class="slot"><img src="${thumb(v.id)}" alt="" loading="lazy" draggable="false"></div>
-<div class="about"><h1 class="two" dir="auto">${esc(v.title)}</h1><p>من يوتيوب، قناة ${esc(v.ch)}</p><button class="ask" data-a="ask" ${asked ? 'disabled' : ''}>${asked ? 'وصل طلبك لأهلك' : 'أبي مثل هذا'}</button></div></section>`; }).join('')}
-<div id="stage"><div id="yt"></div></div></div>
+    return `<div id="feed"><div id="sc">${l.map((v, i) => { const asked = S.requests.some((r) => r.kid === k.id && r.id === v.id); return `<section class="slide" data-i="${i}"><div class="slot"><img src="${esc(pic(v))}" alt="" loading="lazy" draggable="false"></div>
+<div class="about"><h1 class="two" dir="auto">${esc(v.title)}</h1><p>${esc(from(v))}</p><button class="ask" data-a="ask" ${asked ? 'disabled' : ''}>${asked ? 'وصل طلبك لأهلك' : 'أبي مثل هذا'}</button></div></section>`; }).join('')}
+<div id="stage"><div id="ytw"><div id="yt"></div></div><div id="alt"></div></div></div>
 <div class="topbar"><button class="chip row" data-a="home">${ICON.back} رجوع</button><strong id="left">باقي ${minutes(Math.floor(left(k) / 60))}</strong></div>
 <div class="ctl"><button id="bk" data-a="home" aria-label="رجوع">${ICON.back}</button><button id="love" data-a="love" aria-label="أحب هذا المقطع"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#FF5A6E" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20Z"/></svg></button>
 <button class="big" id="pp" data-a="toggle" aria-label="تشغيل">${ICON.play}</button>${two ? `<button id="nx" data-a="step" data-v="1" aria-label="الفيديو التالي">${ICON.down}</button>` : ''}<button id="like" data-a="ask">مثله</button><button id="fs" data-a="full" aria-label="تكبير الشاشة">${ICON.full}</button></div>
@@ -323,7 +422,7 @@ ${S.kids.length > 1 ? `<div class="row wrapw" style="justify-content:center">${S
     return `<main class="wrap adult"><div class="row between"><h1>لوحة الأهل</h1><button class="chip" data-a="exit">شاشة الطفل</button></div>
 <div class="row wrapw">${S.kids.map((x) => `<button class="chip" data-a="pick" data-v="${x.id}" aria-pressed="${x.id === k.id}">${esc(x.name)}</button>`).join('')}<button class="chip edge" data-a="newkid">أضف طفل</button></div>
 ${pend ? `<button class="card dark" data-a="review"><b>${pend}</b><span class="grow"><strong>مقاطع تنتظر موافقتك</strong><span class="muted">ما تظهر للطفل قبل ما توافق</span></span></button>` : ''}
-${S.requests.map((r, i) => { const v = S.videos.find((x) => x.id === r.id), c = S.kids.find((x) => x.id === r.kid); return v && c ? `<div class="card alert"><p><strong>طلب من ${esc(c.name)}</strong><br>مقطع يشبه: ${esc(v.title)}</p><div class="row wrapw"><a class="btn small" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(v.ch)}">ابحث في يوتيوب</a><button class="btn small plain" data-a="seen" data-v="${i}">تم</button></div></div>` : ''; }).join('')}
+${S.requests.map((r, i) => { const v = S.videos.find((x) => x.id === r.id), c = S.kids.find((x) => x.id === r.kid); return v && c ? `<div class="card alert"><p><strong>طلب من ${esc(c.name)}</strong><br>مقطع يشبه: ${esc(v.title)}</p><div class="row wrapw">${kindOf(v.id) === 'fm' ? '' : `<a class="btn small" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(v.ch)}">ابحث في يوتيوب</a>`}<button class="btn small plain" data-a="seen" data-v="${i}">تم</button></div></div>` : ''; }).join('')}
 ${bad.length ? `<button class="card alert" style="text-align:start" data-a="library"><strong>${num(bad.length, 'مقطع واحد ما عاد يشتغل', 'مقطعان ما عاد يشتغلان', 'مقاطع ما عادت تشتغل', 'مقطعًا ما عاد يشتغل')}</strong><span>انحذف من يوتيوب أو منعه صاحبه. اضغط لتحذفه أو تبدله.</span></button>` : ''}
 <div class="card"><div class="row between"><h2>آخر 7 أيام</h2><strong>${sum ? minutes(sum) : 'لا توجد مشاهدة'}</strong></div>
 <div class="chart">${m.map((x, i) => `<div><i class="${i === 6 ? 'today' : ''}" style="height:${Math.round(x / max * 92)}px" title="${x} دقيقة"></i>${days[i].toLocaleDateString('ar', { weekday: 'short' })}</div>`).join('')}</div>
@@ -335,24 +434,25 @@ ${bv ? `<p class="muted">الأكثر تكرارًا: ${esc(bv.title)}، ${num(b
   add: () => {
     const f = view.found;
     return `<main class="wrap adult">${top_('أضف مقطع')}
-<form class="card" data-f="find"><label class="field">رابط مقطع أو قائمة من يوتيوب<input id="link" name="link" dir="ltr" inputmode="url" autocomplete="off" placeholder="https://youtu.be/..." value="${esc(view.link || '')}" required></label>
+<form class="card" data-f="find"><label class="field">رابط من يوتيوب أو تيك توك<input id="link" name="link" dir="ltr" inputmode="url" autocomplete="off" placeholder="https://youtu.be/..." value="${esc(view.link || '')}" required></label>
 <button class="btn" ${view.busy ? 'disabled' : ''}>${view.busy ? 'لحظة...' : 'اقرأ الرابط'}</button>${view.err ? `<p role="alert" style="color:var(--red);font-weight:600">${esc(view.err)}</p>` : ''}</form>
 ${view.list ? '<div class="screen"><div id="yt"></div></div>' : ''}
-${f ? `<form class="card" data-f="keep"><img class="pic" src="${thumb(f.id)}" alt=""><h2>${esc(f.title)}</h2><p class="muted">يوتيوب، قناة ${esc(f.ch)}</p>${pickers()}<button class="btn ok">احفظ في المكتبة</button></form>` : ''}</main>`;
+${f ? `<form class="card" data-f="keep"><img class="pic" src="${esc(pic(f))}" alt="" ${f.tall ? 'style="object-fit:contain"' : ''}>${kindOf(f.id) === 'yt' ? `<h2>${esc(f.title)}</h2>` : `<label class="field">اسم المقطع<input id="title" name="title" maxlength="80" value="${esc(f.title)}" placeholder="مثال: جدي يحكي قصة" required></label>`}<p class="muted">${esc(from(f))}</p>${pickers()}
+${kindOf(f.id) === 'tt' && !S.tt ? '<label class="row" style="align-items:flex-start;font-weight:600"><input type="checkbox" name="tt" required style="width:24px;height:24px;flex:none">تيك توك يشترط عمر 13 سنة أو أكثر خارج نسخته للأطفال. أنا ولي الأمر، وأعرضه لطفلي على مسؤوليتي.</label>' : ''}<button class="btn ok" ${view.saving ? 'disabled' : ''}>احفظ في المكتبة</button></form>` : view.list ? '' : `<div class="card"><h2>فيديو من جوالك</h2><p>ينحفظ في هذا الجهاز فقط، وما يرتفع لأي مكان.</p><label class="btn plain">${view.reading ? 'لحظة...' : 'اختر فيديو'}<input id="clip" type="file" accept="video/*" style="position:absolute;opacity:0;width:1px;height:1px"></label></div>`}</main>`;
   },
 
   review: () => {
     const q = S.pending.filter((v) => !v.bad), v = q[0];
     if (!v) return `<main class="wrap adult">${top_('مقاطع تنتظر موافقتك')}<div class="card"><h2>راجعتها كلها</h2><p>المقاطع اللي وافقت عليها صارت في شاشة الطفل.</p><button class="btn" data-a="parent">لوحة الأهل</button></div></main>`;
     return `<main class="wrap adult">${top_('مقاطع تنتظر موافقتك')}<p class="muted">باقي ${num(q.length, 'مقطع واحد', 'مقطعان', 'مقاطع', 'مقطعًا')}</p>
-<form class="card" data-f="approve">${view.preview ? '<div class="screen"><div id="yt"></div></div>' : `<img class="pic" src="${thumb(v.id)}" alt="">`}
+<form class="card" data-f="approve">${view.preview ? '<div class="screen"><div id="yt"></div></div>' : `<img class="pic" src="${esc(pic(v))}" alt="">`}
 <h2>${esc(v.title)}</h2><p class="muted">يوتيوب، قناة ${esc(v.ch)}</p>
 ${view.preview ? '' : '<button type="button" class="btn plain" data-a="preview">شاهده قبل ما تقرر</button>'}${pickers()}
 <div class="pair"><button class="btn ok">موافق</button><button type="button" class="btn no" data-a="reject">رفض</button></div></form></main>`;
   },
 
   library: () => `<main class="wrap adult">${top_('المكتبة')}<p class="muted">اضغط اسم الطفل عشان تظهر له المقطع أو تخفيه عنه.</p>
-${S.videos.length ? S.videos.map((v) => `<div class="card ${v.bad ? 'alert' : ''}"><div class="lib"><img src="${thumb(v.id)}" alt="" loading="lazy"><div><strong class="two" dir="auto">${esc(v.title)}</strong><span class="muted">${v.bad ? 'ما عاد يشتغل' : esc(v.cat) + '، ' + esc(v.ch)}</span></div></div>
+${S.videos.length ? S.videos.map((v) => `<div class="card ${v.bad ? 'alert' : ''}"><div class="lib"><img src="${esc(pic(v))}" alt="" loading="lazy"><div><strong class="two" dir="auto">${esc(v.title)}</strong><span class="muted">${v.bad ? 'ما عاد يشتغل' : esc(v.cat) + '، ' + esc(v.ch)}</span></div></div>
 <div class="row wrapw">${S.kids.map((k) => `<button class="chip edge" data-a="assign" data-v="${v.id}" data-k="${k.id}" aria-pressed="${v.kids.includes(k.id)}">${esc(k.name)}</button>`).join('')}<button class="btn small danger" data-a="remove" data-v="${v.id}">${view.sure === v.id ? 'أكيد؟ احذف' : 'حذف'}</button></div></div>`).join('') : '<div class="card"><p>المكتبة فاضية.</p><button class="btn ok" data-a="add">أضف مقطع</button></div>'}</main>`,
 
   rules: () => {
@@ -367,13 +467,13 @@ ${S.videos.length ? S.videos.map((v) => `<div class="card ${v.bad ? 'alert' : ''
 ${!view.fresh && S.kids.length > 1 ? `<button class="btn danger" data-a="delkid">${view.sure ? 'أكيد؟ احذف ' + esc(k.name) : 'احذف ' + esc(k.name)}</button>` : ''}</main>`;
   },
 
-  backup: () => `<main class="wrap adult">${top_('نقل المكتبة')}<div class="card"><h2>من هذا الجهاز</h2><p>احفظ ملفًا فيه المقاطع والأطفال والضوابط، ثم أرسله لجهازك الثاني.</p><button class="btn" data-a="export">احفظ الملف</button></div>
+  backup: () => `<main class="wrap adult">${top_('نقل المكتبة')}<div class="card"><h2>من هذا الجهاز</h2><p>احفظ ملفًا فيه المقاطع والأطفال والضوابط، ثم أرسله لجهازك الثاني. فيديوهات جوالك ما تدخل في الملف، أضفها في كل جهاز.</p><button class="btn" data-a="export">احفظ الملف</button></div>
 <div class="card"><h2>إلى هذا الجهاز</h2><p>الملف يستبدل كل الموجود هنا، ويستخدم رمز الأهل اللي في الجهاز الأول.</p><label class="field">اختر الملف<input id="file" type="file" accept=".json,application/json" style="padding:12px"></label></div></main>`
 };
 const dayTime = () => { const n = new Date(); return String(n.getHours()).padStart(2, '0') + ':' + String(n.getMinutes()).padStart(2, '0'); };
 function nextUp(k, id) {
   const all = forKid(k), i = all.findIndex((v) => v.id === id), n = [...all.slice(i + 1), ...all.slice(0, Math.max(0, i))].slice(0, 3);
-  return n.length ? `<h2 style="font-size:21px">شوف بعده</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">${n.map((v) => `<button class="vid next" data-a="play" data-v="${v.id}"><img src="${thumb(v.id)}" alt=""><span class="two" dir="auto">${esc(v.title)}</span></button>`).join('')}</div>` : '';
+  return n.length ? `<h2 style="font-size:21px">شوف بعده</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">${n.map((v) => `<button class="vid next" data-a="play" data-v="${v.id}"><img src="${esc(pic(v))}" alt=""><span class="two" dir="auto">${esc(v.title)}</span></button>`).join('')}</div>` : '';
 }
 function pickers() {
   const ks = view.kids ??= S.kids.map((k) => k.id), c = view.cat ??= 'ترفيه';
@@ -445,7 +545,7 @@ const A = {
   },
   toggle: () => { try { player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo(); } catch {} },
   step: (v) => step(+v),
-  sound: (_, b) => { try { player.unMute(); player.setVolume(100); player.playVideo(); b.hidden = true; } catch {} },
+  sound: (_, b) => { try { player.unMute(); player.setVolume?.(100); player.playVideo(); b.hidden = true; } catch {} },
   full: () => big(!view.max),
   love: () => {
     const f = (S.fav[kid().id] ??= []), i = f.indexOf(view.id);
@@ -466,6 +566,7 @@ const A = {
   assign: (v, b) => { const x = S.videos.find((y) => y.id === v), k = b.dataset.k, i = x.kids.indexOf(k); if (i < 0) x.kids.push(k); else x.kids.splice(i, 1); save(); press(b, i < 0); },
   remove: (v) => {
     if (view.sure !== v) { view.sure = v; return draw(); }
+    if (kindOf(v) === 'fm') dropFile(v);
     S.videos = S.videos.filter((x) => x.id !== v); S.requests = S.requests.filter((r) => r.id !== v); view.sure = ''; save(); draw();
   },
   delkid: () => {
@@ -477,7 +578,7 @@ const A = {
   },
   export: () => {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' }));
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...S, videos: S.videos.filter((v) => kindOf(v.id) !== 'fm') })], { type: 'application/json' }));
     a.download = 'kids-library.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
 };
@@ -493,8 +594,19 @@ const F = {
   find: async (d) => {
     const p = parseLink(d.link);
     const fail = (err) => { stopPlayer(); view = { name: 'add', link: d.link, err }; draw(); };
-    if (/tiktok\.com/i.test(d.link)) return fail('شروط تيك توك ما تسمح باستخدامه لأقل من 13 سنة، فما نضيفه هنا. ابحث عن نفس المقطع في يوتيوب Shorts.');
-    if (!p) return fail('هذا مو رابط مقطع من يوتيوب. افتح المقطع، واضغط مشاركة، ثم انسخ الرابط.');
+    if (/tiktok\.com/i.test(d.link)) {
+      stopPlayer(); view = { name: 'add', link: d.link, busy: true }; draw();
+      const mine = view;
+      try {
+        const f = await tikInfo(d.link);
+        if (view !== mine) return;
+        if (f.bad) return fail(f.short ? 'ما قدرنا نقرأ الرابط المختصر. افتحه في المتصفح، ثم انسخ الرابط الطويل من فوق والصقه هنا.' : 'هذا المقطع خاص أو محذوف في تيك توك. اختر غيره.');
+        if (known(f.id)) return fail('هذا المقطع موجود في المكتبة.');
+        view = { name: 'add', link: d.link, found: f }; draw();
+      } catch { if (view === mine) fail('ما قدرنا نوصل لتيك توك. تأكد من الإنترنت وجرّب مرة ثانية.'); }
+      return;
+    }
+    if (!p) return fail('هذا مو رابط مقطع من يوتيوب أو تيك توك. افتح المقطع، واضغط مشاركة، ثم انسخ الرابط.');
     if (p.mix) return fail('هذي قائمة Mix يغيّرها يوتيوب تلقائيًا، فما نقدر نثبّتها. انسخ رابط كل مقطع لحاله.');
     if (p.id && known(p.id)) return fail('هذا المقطع موجود في المكتبة.');
     stopPlayer();
@@ -523,12 +635,20 @@ const F = {
     if (!n) return fail('مقاطع القائمة تمنع التشغيل خارج يوتيوب.');
     toast('أضفنا ' + num(n, 'مقطعًا واحدًا', 'مقطعين', 'مقاطع', 'مقطعًا') + ' لقائمة المراجعة'); go('review');
   },
-  keep: () => {
+  keep: async (d) => {
     if (!view.kids.length) return toast('اختر طفلًا واحدًا على الأقل');
-    const f = view.found;
-    S.videos.unshift({ ...f, cat: view.cat, kids: [...view.kids], at: Date.now() });
+    const { file, ...f } = view.found, mine = view;
+    if (kindOf(f.id) !== 'yt') f.title = d.title.trim() || from(f);
+    if (d.tt) S.tt = true;
+    if (file) {
+      if (view.saving) return;
+      view.saving = true; toast('نحفظ الفيديو...');
+      try { await files('readwrite', (s) => s.put(file, f.id)); navigator.storage?.persist?.().catch(() => {}); }
+      catch { mine.saving = false; return toast('ما فيه مساحة كافية في الجهاز لهذا الفيديو'); }
+    }
+    S.videos.unshift({ ...f, cat: mine.cat, kids: [...mine.kids], at: Date.now() });
     S.pending = S.pending.filter((v) => v.id !== f.id);
-    save(); go('add'); toast('انحفظ المقطع');
+    save(); if (view === mine) go('add'); toast('انحفظ المقطع');
   },
   approve: () => {
     if (!view.kids.length) return toast('اختر طفلًا واحدًا على الأقل');
@@ -556,12 +676,24 @@ function listIds(list) {
 app.addEventListener('click', (e) => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a](b.dataset.v, b); });
 app.addEventListener('submit', (e) => { e.preventDefault(); F[e.target.dataset.f](Object.fromEntries(new FormData(e.target))); });
 app.addEventListener('change', async (e) => {
+  if (e.target.id === 'clip' && e.target.files[0]) {
+    const file = e.target.files[0], mine = view;
+    if (file.size > 500e6) return toast('الفيديو أكبر من 500 ميجا. اختر مقطعًا أقصر.');
+    toast('نجهز الفيديو...');
+    const p = await probe(file);
+    if (view !== mine) return;
+    if (!p) return toast('هذا الجهاز ما يقدر يشغّل الفيديو. جرّب غيره.');
+    view = { name: 'add', found: { id: 'fm' + uid(), title: '', ch: 'فيديو العائلة', ...p, file } }; return draw();
+  }
   if (e.target.id !== 'file' || !e.target.files[0]) return;
   try {
     const d = JSON.parse(await e.target.files[0].text());
-    const okId = (v) => /^[\w-]{11}$/.test(v.id);
+    const okId = (v) => /^[\w-]{11}$/.test(v.id) || kindOf(v.id) === 'tt';
     if (d.v !== 1 || !/^[0-9a-f]{64}$/.test(d.pin) || !d.kids?.length || !d.kids.every((k) => /^\w+$/.test(k.id) && +k.mins > 0 && /^\d\d:\d\d$/.test(k.from) && /^\d\d:\d\d$/.test(k.to)) || !d.videos.every((v) => okId(v) && Array.isArray(v.kids)) || !d.pending.every(okId) || !d.log || !d.fav || !Array.isArray(d.requests)) throw 0;
     d.kids.forEach((k) => { k.mins = +k.mins; });
+    // فيديوهات العائلة ما تنتقل بالملف، فنبقي الموجود منها في هذا الجهاز.
+    const ids = d.kids.map((k) => k.id), own = S.videos.filter((v) => kindOf(v.id) === 'fm').map((v) => { const ks = v.kids.filter((k) => ids.includes(k)); return { ...v, kids: ks.length ? ks : ids }; });
+    d.videos = [...own, ...d.videos.filter((v) => kindOf(v.id) !== 'fm')];
     S = d; save(); go('parent'); toast('انتقلت المكتبة');
   } catch { toast('الملف غير صالح'); }
 });
@@ -578,4 +710,4 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(() => { if ((view.name === 'home' && blocked(kid())) || (view.name === 'end' && !blocked(kid()))) { if (!document.querySelector('.pin')) go('home'); } }, 15000);
 
-if (S) { go('home'); refresh(); } else draw();
+if (S) { go('home'); refresh(); tidy(); } else draw();
