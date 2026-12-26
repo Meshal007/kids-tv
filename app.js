@@ -193,7 +193,7 @@ function settle() {
   if (!n || n.id === view.id) return;
   if (blocked(kid())) return go('end');
   view.id = n.id; now = { v: n, counted: false, over: 0 };
-  layout(); heart(); peak = 0;
+  layout(); heart(); peak = 0; hop($('bud'));
   show(n);
 }
 function heart() {
@@ -232,7 +232,7 @@ function layout() {
 function onState(d) {
   const k = kid();
   if (d !== 3) mark();
-  if (d === 1 && hush && !autoNo) setTimeout(() => loud(true), 400);
+  if (d === 1 && hush && !autoNo[kindOf(now.v.id)]) setTimeout(() => loud(true), 400);
   if (d === 1 && !now.counted) { now.counted = true; fails = 0; const p = logOf(k).plays, id = now.v.id; p[id] = (p[id] || 0) + 1; save(); }
   if (d === 0 && now.counted) {
     if (blocked(k)) go('end');
@@ -249,7 +249,7 @@ function onFail(code, gone) {
 }
 // الصوت شغال دائمًا. إذا منعه المتصفح أول مرة، يبدأ المقطع صامتًا ثم نرجع الصوت لحالنا،
 // وإذا رفض المتصفح ننتظر أول لمسة في أي مكان. وقتها يتحول زر التشغيل إلى سماعة.
-let hush = false, autoNo = false, loudAt = 0;
+let hush = false, autoNo = {}, loudAt = 0;
 function mark() {
   const pp = $('pp'); if (!pp) return;
   const on = player?.getPlayerState?.() === 1;
@@ -269,9 +269,13 @@ function loud(auto) {
   const p = player, t = now;
   try { p.unMute(); p.setVolume?.(100); p.playVideo(); } catch {}
   hush = false; loudAt = Date.now(); mark();
+  if (!auto && p.silent) setTimeout(() => {
+    if (now !== t || !p.silent()) return;
+    hush = true; mark(); toast('اضغط علامة الصوت اللي داخل الفيديو');
+  }, 1200);
   if (auto) setTimeout(() => {
-    if (now !== t || player !== p || [0, 1, 3].includes(p.getPlayerState())) return;
-    autoNo = true; hush = true;
+    if (now !== t || player !== p || ([0, 1, 3].includes(p.getPlayerState()) && !p.silent?.())) return;
+    autoNo[kindOf(t.v.id)] = true; hush = true;
     try { p.mute(); p.playVideo(); } catch {}
     mark();
   }, 900);
@@ -309,8 +313,8 @@ function show(v) {
   }).then((p) => { if (view !== mine) return; ytBusy = false; ytP = p; if (kindOf(view.id) !== 'yt') player = alt; });
 }
 function tikPlayer(v) {
-  const f = document.createElement('iframe'), t = now; let state = -1;
-  f.src = 'https://www.tiktok.com/player/v1/' + v.id.slice(2) + '?autoplay=1&controls=0&rel=0&music_info=0&description=0&closed_caption=0&native_context_menu=0';
+  const f = document.createElement('iframe'), t = now; let state = -1, still = true;
+  f.src = 'https://www.tiktok.com/player/v1/' + v.id.slice(2) + '?autoplay=1&controls=1&play_button=0&progress_bar=0&timestamp=0&fullscreen_button=0&volume_control=1&rel=0&music_info=0&description=0&closed_caption=0&native_context_menu=0';
   f.allow = 'autoplay; encrypted-media'; f.title = 'تيك توك';
   const say = (type) => f.contentWindow?.postMessage({ type, 'x-tiktok-player': true }, 'https://www.tiktok.com');
   const hear = (e) => {
@@ -318,12 +322,14 @@ function tikPlayer(v) {
     let d = e.data; try { if (typeof d === 'string') d = JSON.parse(d); } catch { return; }
     if (!d?.['x-tiktok-player']) return;
     if (d.type === 'onPlayerReady') say('play');
-    if (d.type === 'onStateChange') { state = d.value; onState(state); }
+    // مشغل تيك توك يبدأ صامتًا، ويرسل onMute لما يتغير الصوت.
+    if (d.type === 'onMute') { still = !!d.value; if (!still) { hush = false; mark(); } }
+    if (d.type === 'onStateChange') { state = d.value; if (state === 1 && still) hush = true; onState(state); }
     if (d.type === 'onPlayerError') { const c = d.value?.errorCode; if (c === 3002) quiet(t); else { onFail(c || 'تيك توك', c === 1001); if (c === 2005) toast('تيك توك رفض التشغيل مؤقتًا. جرّبه بعد شوي.'); } }
   };
   addEventListener('message', hear);
   $('alt').replaceChildren(f);
-  return { getPlayerState: () => state, playVideo: () => say('play'), pauseVideo: () => say('pause'), mute: () => say('mute'), unMute: () => say('unMute'), destroy: () => { removeEventListener('message', hear); f.remove(); } };
+  return { getPlayerState: () => state, playVideo: () => say('play'), pauseVideo: () => say('pause'), mute: () => say('mute'), unMute: () => say('unMute'), silent: () => still, destroy: () => { removeEventListener('message', hear); f.remove(); } };
 }
 // عنصر واحد لكل فيديوهات العائلة: أول ضغطة من الطفل تسمح له بالصوت، ويبقى مسموحًا.
 const clip = document.createElement('video');
@@ -410,8 +416,9 @@ const V = {
     const tab = cats.includes(view.tab) ? view.tab : 'الكل';
     const list = all.filter((v) => tab === 'الكل' || (tab === 'أحبها' ? fav.includes(v.id) : v.cat === tab));
     const l = left(k);
-    return `<main class="wrap kid"><div class="row"><div class="avatar" aria-hidden="true">${esc([...k.name][0])}</div><h1 class="grow">أهلًا ${esc(k.name)}</h1>
-<button class="round" data-a="pin" aria-label="دخول الأهل">${ICON.lock}</button></div>
+    return `<main class="wrap kid"><div class="hero"><svg class="scene" viewBox="0 0 400 170" preserveAspectRatio="xMidYMax slice" aria-hidden="true">${SCENE[lookOf(k)]}</svg>
+<button class="pal" data-a="poke" aria-label="${PALS[palOf(k)].n}">${pal(palOf(k))}</button><h1 id="say">أهلًا ${esc(k.name)}</h1>
+<button class="round key" data-a="pin" aria-label="دخول الأهل">${ICON.lock}</button><button class="chip paint" data-a="look">غيّر الشكل</button></div>
 ${S.kids.length > 1 ? `<div class="row wrapw">${S.kids.map((x) => `<button class="chip" data-a="who" data-v="${x.id}" aria-pressed="${x.id === k.id}">${esc(x.name)}</button>`).join('')}</div>` : ''}
 <div class="card time"><div class="row between"><span>باقي من وقتك اليوم</span><span>${minutes(Math.floor(l / 60))}</span></div><div class="bar"><i style="width:${Math.round(l / (k.mins * 60) * 100)}%"></i></div></div>
 ${cats.length > 1 ? `<div class="row wrapw">${['الكل', ...cats].map((c) => `<button class="chip" data-a="tab" data-v="${c}" aria-pressed="${c === tab}">${c}</button>`).join('')}</div>` : ''}
@@ -423,12 +430,20 @@ ${list.length ? `<div class="grid">${list.map((v) => `<button class="vid" data-a
     return `<div id="feed"><div id="sc">${l.map((v, i) => { const asked = S.requests.some((r) => r.kid === k.id && r.id === v.id); return `<section class="slide" data-i="${i}"><div class="slot"><img src="${esc(pic(v))}" alt="" loading="lazy" draggable="false"></div>
 <div class="about"><h1 class="two" dir="auto">${esc(v.title)}</h1><p>${esc(from(v))}</p><button class="ask" data-a="ask" ${asked ? 'disabled' : ''}>${asked ? 'وصل طلبك لأهلك' : 'أبي مثل هذا'}</button></div></section>`; }).join('')}
 <div id="stage"><div id="ytw"><div id="yt"></div></div><div id="alt"></div></div></div>
-<div class="topbar"><button class="chip row" data-a="home">${ICON.back} رجوع</button><strong id="left">باقي ${minutes(Math.floor(left(k) / 60))}</strong></div>
+<div class="topbar"><button class="chip row" data-a="home">${ICON.back} رجوع</button><span id="bud">${pal(palOf(k))}</span><strong id="left">باقي ${minutes(Math.floor(left(k) / 60))}</strong></div>
 <div class="ctl"><button id="bk" data-a="home" aria-label="رجوع">${ICON.back}</button><button id="love" data-a="love" aria-label="أحب هذا المقطع"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#FF5A6E" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20Z"/></svg></button>
 <button class="big" id="pp" data-a="toggle" aria-label="تشغيل">${ICON.play}</button>${two ? `<button id="nx" data-a="step" data-v="1" aria-label="الفيديو التالي">${ICON.down}</button>` : ''}<button id="like" data-a="ask"></button><button id="fs" data-a="full" aria-label="تكبير الشاشة">${ICON.full}</button></div></div><div id="safe" aria-hidden="true"></div>`;
   },
 
-  done: () => `<main class="wrap kid"><h1>خلص المقطع</h1>
+  look: () => {
+    const k = kid();
+    return `<main class="wrap kid"><div class="hero tallh"><svg class="scene" viewBox="0 0 400 170" preserveAspectRatio="xMidYMax slice" aria-hidden="true">${SCENE[lookOf(k)]}</svg><button class="pal" data-a="poke" aria-label="${PALS[palOf(k)].n}">${pal(palOf(k))}</button><h1 id="say">${PALS[palOf(k)].n}</h1></div>
+<h2>اختر صديقك</h2><div class="picks four">${Object.entries(PALS).map(([id, p]) => `<button data-a="setpal" data-v="${id}" aria-pressed="${id === palOf(k)}" aria-label="${p.n}">${pal(id)}</button>`).join('')}</div>
+<h2>اختر مكانك</h2><div class="picks three">${Object.entries(LOOKS).map(([id, t]) => `<button data-a="setlook" data-v="${id}" aria-pressed="${id === lookOf(k)}"><svg viewBox="215 0 185 170" preserveAspectRatio="xMidYMax slice" aria-hidden="true">${SCENE[id]}</svg><b>${t.n}</b></button>`).join('')}</div>
+<button class="btn gold" data-a="home">تمام، يلا نشوف</button></main>`;
+  },
+
+  done: () => `<main class="wrap kid"><div class="row"><button class="pal mid" data-a="poke" aria-label="${PALS[palOf(kid())].n}">${pal(palOf(kid()))}</button><h1 class="grow" id="say">خلص المقطع</h1></div>
 <div class="row wrapw"><button class="btn gold" data-a="play" data-v="${esc(view.id)}">شغّله مرة ثانية</button><button class="btn plain" data-a="home">كل الفيديوهات</button></div>${nextUp(kid(), view.id)}</main>`,
 
   end: () => {
@@ -437,9 +452,9 @@ ${list.length ? `<div class="grid">${list.map((v) => `<button class="vid" data-a
     const [h, p] = b === 'paused' ? ['المشاهدة موقفة', 'أهلك وقفوا المشاهدة الحين']
       : b === 'hours' ? ['مو وقت المشاهدة', 'فيديوهاتك تنتظرك ' + (early ? 'اليوم' : 'بكرة') + ' الساعة ' + hour(k.from)]
       : ['خلص وقت اليوم', 'فيديوهاتك تنتظرك بكرة الساعة ' + hour(k.from)];
-    return `<main class="wrap kid"><div class="bye"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M60 6a44 44 0 1 0 30 72a41 41 0 0 1 -30 -72Z" fill="#FFE066"/></svg><h1>${h}</h1><p>${p}</p></div>
+    return `<main class="wrap kid"><div class="bye"><div class="nap"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M60 6a44 44 0 1 0 30 72a41 41 0 0 1 -30 -72Z" fill="#FFE066"/></svg>${pal(palOf(k), true)}</div><h1>${h}</h1><p>${p}</p></div>
 ${S.kids.length > 1 ? `<div class="row wrapw" style="justify-content:center">${S.kids.map((x) => `<button class="chip" style="color:#14213D" data-a="who" data-v="${x.id}" ${x.id === k.id ? 'hidden' : ''}>${esc(x.name)}</button>`).join('')}</div>` : ''}
-<button class="btn" style="background:#55479A" data-a="pin">دخول الأهل</button></main>`;
+<button class="btn" style="background:rgba(255,255,255,.18)" data-a="pin">دخول الأهل</button></main>`;
   },
 
   parent: () => {
@@ -513,11 +528,25 @@ function pickers() {
 }
 function draw() {
   app.innerHTML = V[view.name]();
-  document.body.className = ['home', 'done'].includes(view.name) ? '' : view.name === 'play' ? 'cinema' : view.name === 'end' ? 'night' : 'parent';
+  const b = document.body, play = view.name === 'play', night = view.name === 'end', child = play || night || ['home', 'done', 'look'].includes(view.name);
+  b.className = play ? 'cinema' : night ? 'night' : child ? 'child' : 'parent';
+  const id = child ? lookOf(kid()) : 'sea', t = LOOKS[id];
+  for (const [n, v] of [['--sky', t.bg], ['--deep', t.deep], ['--gold', child ? t.pop : '#FFB703'], ['--ink', child ? t.ink : '#14213D'], ['--tile', child ? tile(id, play || night ? 0.09 : 0.5) : 'none']]) b.style.setProperty(n, v);
+  document.querySelector('meta[name=theme-color]').content = play || night ? t.deep : child ? t.bg : '#F3F6FA';
 }
+const SAYS = ['هلا والله', 'وش نشوف اليوم؟', 'ضحّكتني', 'أحب أشوف معك', 'سوّها مرة ثانية', 'أنت صديقي', 'يلا نتعلم شي جديد'];
+function boing() {
+  try {
+    const c = (boing.c ??= new AudioContext()), o = c.createOscillator(), g = c.createGain(), t = c.currentTime;
+    c.resume(); o.frequency.setValueAtTime(320 + Math.random() * 160, t); o.frequency.exponentialRampToValueAtTime(820, t + 0.13);
+    g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+    o.connect(g).connect(c.destination); o.start(t); o.stop(t + 0.23);
+  } catch {}
+}
+function hop(el) { if (!el) return; el.classList.remove('hop'); void el.offsetWidth; el.classList.add('hop'); }
 function go(name, extra = {}) {
   stopPlayer();
-  if (name === 'home' && blocked(kid())) name = 'end';
+  if (['home', 'look'].includes(name) && blocked(kid())) name = 'end';
   view = { name, ...extra };
   draw(); scrollTo(0, 0);
   if (name === 'play') heart();
@@ -563,6 +592,10 @@ async function key(v) {
 
 // ---------- الأوامر ----------
 const A = {
+  look: () => go('look'),
+  poke: (_, b) => { const s = $('say'), o = SAYS.filter((x) => x !== s.textContent); s.textContent = o[Math.floor(Math.random() * o.length)]; hop(b); boing(); },
+  setpal: (v) => { kid().pal = v; save(); draw(); hop(document.querySelector('.pal')); boing(); },
+  setlook: (v) => { kid().look = v; save(); draw(); hop(document.querySelector('.pal')); boing(); },
   home: () => go('home'), exit: () => go('home'), parent: () => go('parent'), add: () => go('add'), review: () => go('review'),
   library: () => go('library'), rules: () => go('rules'), backup: () => go('backup'), newkid: () => go('rules', { fresh: true }),
   pin: pinPad, closepin: () => document.querySelector('.pin')?.remove(), key,
@@ -739,7 +772,7 @@ addEventListener('keydown', (e) => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); if (unsaved) { unsaved = 0; save(); } return; }
   if (!S) return;
-  const kidView = ['home', 'play', 'done', 'end'].includes(view.name);
+  const kidView = ['home', 'look', 'play', 'done', 'end'].includes(view.name);
   if (!kidView && Date.now() - hiddenAt > LOCK_AFTER) go('home');
   else if ((view.name === 'home' || view.name === 'end') && !document.querySelector('.pin')) go('home');
 });
