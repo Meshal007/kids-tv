@@ -153,7 +153,8 @@ async function mount(opts) {
   const el = document.getElementById('yt');
   if (view !== mine || !el) return null;
   player = new Y.Player(el, {
-    host: 'https://www.youtube-nocookie.com', width: '100%', height: '100%',
+    // نسخة الخصوصية ما تتعرف على اشتراك Premium، فنستخدم النسخة العادية لمن فعّله.
+    host: S.prem ? 'https://www.youtube.com' : 'https://www.youtube-nocookie.com', width: '100%', height: '100%',
     ...opts, playerVars: { rel: 0, playsinline: 1, hl: 'ar', origin: location.origin, ...opts.playerVars }
   });
   return player;
@@ -359,8 +360,9 @@ function play(v, q) {
     let on = false, live = !!now.v.live;
     try { on = player?.getPlayerState?.() === 1; live ||= !!player?.getVideoData?.().isLive; } catch {}
     // إذا اشتغل داخل المشغل مقطع ما وافق عليه الأهل، نرجع للمقطع المعتمد.
+    // ننتظر 35 ثانية لأن إعلان يوتيوب ممكن يظهر برقم مختلف، وإعادة التحميل وقته تعيد الإعلان.
     let id = ''; try { id = player?.getVideoData?.().video_id || ''; } catch {}
-    if (on && id && id !== view.id) { if (++stray >= 2) { stray = 0; player.loadVideoById(view.id); } } else stray = 0;
+    if (on && id && id !== view.id) { if (++stray >= 35 && (now.back = (now.back || 0) + 1) <= 2) { stray = 0; player.loadVideoById(view.id); } } else stray = 0;
     const b = blocked(k);
     if (b === 'paused') return go('end');
     if (on) {
@@ -456,6 +458,7 @@ ${bad.length ? `<button class="card alert" style="text-align:start" data-a="libr
 <div class="chart">${m.map((x, i) => `<div><i class="${i === 6 ? 'today' : ''}" style="height:${Math.round(x / max * 92)}px" title="${x} دقيقة"></i>${days[i].toLocaleDateString('ar', { weekday: 'short' })}</div>`).join('')}</div>
 ${bv ? `<p class="muted">الأكثر تكرارًا: ${esc(bv.title)}، ${num(best[1], 'مرة واحدة', 'مرتين', 'مرات', 'مرة')}</p>` : ''}</div>
 <div class="pair"><button class="btn ok" data-a="add">أضف مقطع</button><button class="btn plain" data-a="rules">الوقت والضوابط</button><button class="btn plain" data-a="library">المكتبة</button><button class="btn plain" data-a="backup">نقل المكتبة</button></div>
+<div class="card"><div class="row between"><div><h2>عندي YouTube Premium</h2><p class="muted">يقلل الإعلانات إذا كان حسابك مفتوحًا في نفس المتصفح</p></div><button class="sw good" role="switch" aria-checked="${!!S.prem}" aria-label="عندي YouTube Premium" data-a="prem"><i></i></button></div>${S.prem ? `<a class="btn small plain" target="_blank" rel="noopener" href="https://www.youtube.com/">سجّل دخولك في يوتيوب</a><p class="muted">على الآيفون والآيباد: الإعدادات، ثم التطبيقات، ثم Safari، وأوقف «منع التتبع عبر المواقع». وافتح التطبيق من Safari نفسه.</p>` : ''}</div>
 <div class="card row between" style="flex-direction:row"><div><h2>إيقاف المشاهدة الآن</h2><p class="muted">على هذا الجهاز</p></div><button class="sw" role="switch" aria-checked="${!!S.paused}" aria-label="إيقاف المشاهدة الآن" data-a="pause"><i></i></button></div></main>`;
   },
 
@@ -589,6 +592,7 @@ const A = {
     b.disabled = true; b.textContent = 'وصل طلبك لأهلك';
   },
   seen: (v) => { S.requests.splice(+v, 1); save(); draw(); },
+  prem: () => { S.prem = !S.prem; save(); draw(); },
   pause: () => { S.paused = !S.paused; save(); draw(); },
   tk: (v, b) => { const i = view.kids.indexOf(v); if (i < 0) view.kids.push(v); else view.kids.splice(i, 1); press(b, i < 0); },
   tc: (v, b) => { view.cat = v; b.parentNode.querySelectorAll('button').forEach((x) => press(x, x === b)); },
