@@ -1,5 +1,5 @@
 'use strict';
-// كل البيانات محفوظة في هذا الجهاز فقط (localStorage).
+// البيانات محفوظة في هذا الجهاز (localStorage)، وترتفع لحساب العائلة إذا كان الجهاز مربوطًا (sync.js).
 const KEY = 'kids-tv-v1';
 const CATS = ['قصص', 'تعلّم', 'حركة', 'ترفيه'];
 const GRACE = 600;          // أقصى مدة لإكمال المقطع بعد نهاية الوقت، بالثواني
@@ -24,7 +24,8 @@ let player = null, ytP = null, alt = null, ytBusy = false, ticker = null, unsave
 function load() {
   try { const d = JSON.parse(localStorage.getItem(KEY)); return d && d.v === 1 ? d : null; } catch { return null; }
 }
-function save() {
+function save() { store(); touched(); }
+function store() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { toast('المتصفح ما سمح بالحفظ. اطلع من التصفح الخاص وجرّب.'); }
 }
 let toastT;
@@ -40,9 +41,12 @@ async function hash(p) {
 
 // ---------- البيانات ----------
 const kid = () => S.kids.find((k) => k.id === S.cur) || S.kids[0];
-const watched = (k, day = dayKey()) => S.log[day]?.[k.id]?.sec || 0;
+// وقت الطفل يجمع مشاهدته في كل أجهزة العائلة.
+const logs = (k, day) => [S.log[day]?.[k.id], ...Object.values(S.far?.[day]?.[k.id] || {})].filter(Boolean);
+const watched = (k, day = dayKey()) => logs(k, day).reduce((a, x) => a + (x.sec || 0), 0);
 const left = (k) => Math.max(0, k.mins * 60 - watched(k));
-const forKid = (k) => S.videos.filter((v) => !v.bad && v.kids.includes(k.id));
+const forKid = (k) => S.videos.filter((v) => !v.bad && v.kids.includes(k.id) && canPlay(v));
+const choices = () => link?.kid && S.kids.some((k) => k.id === link.kid) ? [] : S.kids;
 function logOf(k) {
   const d = (S.log[dayKey()] ??= {});
   return (d[k.id] ??= { sec: 0, plays: {} });
@@ -79,6 +83,7 @@ async function info(id) {
   return { title: j.title, ch: j.author_name, tall: j.height > j.width };
 }
 async function refresh() {
+  if (isChild()) return;
   const old = Date.now() - 7 * 864e5;
   for (const v of [...S.videos, ...S.pending].filter((v) => kindOf(v.id) === 'yt' && ((v.at || 0) < old || v.tall === undefined))) {
     try {
@@ -113,7 +118,8 @@ async function files(mode, fn) {
 }
 const dropFile = (id) => files('readwrite', (s) => s.delete(id)).catch(() => {});
 async function tidy() {
-  try { for (const id of await files('readonly', (s) => s.getAllKeys())) if (!S.videos.some((v) => v.id === id)) await dropFile(id); } catch {}
+  if (link && !S?.kids.length) return;
+  try { for (const id of await files('readonly', (s) => s.getAllKeys())) if (![...(S?.videos || []), ...(readJson(BEFORE)?.videos || [])].some((v) => v.id === id)) await dropFile(id); } catch {}
 }
 function probe(file) {
   return new Promise((done) => {
@@ -192,6 +198,7 @@ function settle() {
   if (n?.id === view.id && Math.abs(p) > sc.clientHeight * 0.12 && view.list[i + Math.sign(p)]) return void sc.scrollTo({ top: (i + Math.sign(p)) * sc.clientHeight, behavior: 'smooth' });
   if (!n || n.id === view.id) return;
   if (blocked(kid())) return go('end');
+  if (!forKid(kid()).some((v) => v.id === n.id)) return go('home');
   view.id = n.id; now = { v: n, counted: false, over: 0 };
   layout(); heart(); peak = 0; hop($('bud'));
   show(n);
@@ -344,9 +351,11 @@ function filePlayer(v) {
   $('alt').replaceChildren(el);
   files('readonly', (s) => s.get(v.id)).then((b) => {
     if (dead) return;
-    if (!b) return onFail('الملف غير موجود', true);
-    el.src = url = URL.createObjectURL(b);
-    el.play().catch(() => { if (!dead) quiet(t); });
+    const start = () => el.play().catch(() => { if (!dead) quiet(t); });
+    if (b) { el.src = url = URL.createObjectURL(b); return start(); }
+    if (!link || !v.up) return onFail('الملف غير موجود', !link);
+    // الملف ما نزل في هذا الجهاز إلى الآن، فنشغله من مخزن العائلة مباشرة.
+    return clipApi('get', v.id).then((u) => { if (dead) return; if (!u.url) return onFail('الملف غير موجود', false); el.src = u.url; start(); });
   }).catch(() => { if (!dead) onFail('التخزين', false); });
   return api;
 }
@@ -363,6 +372,7 @@ function play(v, q) {
   now = { v, counted: false, over: 0 };
   show(v);
   ticker = setInterval(() => {
+    const k = kid();
     let on = false, live = !!now.v.live;
     try { on = player?.getPlayerState?.() === 1; live ||= !!player?.getVideoData?.().isLive; } catch {}
     // إذا اشتغل داخل المشغل مقطع ما وافق عليه الأهل، نرجع للمقطع المعتمد.
@@ -400,6 +410,8 @@ const ICON = {
 const top_ = (t) => `<div class="row"><button class="round" data-a="parent" aria-label="رجوع">${ICON.back}</button><h1 class="grow">${t}</h1></div>`;
 const hour = (t) => { const [h, m] = t.split(':').map(Number); return ((h % 12) || 12) + (m ? ':' + String(m).padStart(2, '0') : '') + (h < 12 ? ' صباحًا' : ' مساءً'); };
 
+const premCard = () => `<div class="card"><div class="row between"><div><h2>عندي YouTube Premium</h2><p class="muted">يقلل الإعلانات إذا كان حسابك مفتوحًا في نفس المتصفح</p></div><button class="sw good" role="switch" aria-checked="${!!S.prem}" aria-label="عندي YouTube Premium" data-a="prem"><i></i></button></div>${S.prem ? `<a class="btn small plain" target="_blank" rel="noopener" href="https://www.youtube.com/">سجّل دخولك في يوتيوب</a><p class="muted">على الآيفون والآيباد: الإعدادات، ثم التطبيقات، ثم Safari، وأوقف «منع التتبع عبر المواقع». وافتح التطبيق من Safari نفسه.</p>` : ''}</div>`;
+
 const V = {
   setup: () => `<main class="wrap adult"><h1>جهّز التطبيق لطفلك</h1>
 <form class="card" data-f="setup">
@@ -407,7 +419,8 @@ const V = {
 <label class="field">اسم الطفل أو لقبه<input name="name" maxlength="20" required></label>
 <label class="field">الوقت اليومي بالدقائق<input name="mins" type="number" min="5" max="300" value="60" required></label>
 <button class="btn ok">ابدأ</button></form>
-<p class="muted">البيانات تنحفظ في هذا الجهاز فقط. احفظ الرمز، لأن استرجاعه يحتاج مسح بيانات التطبيق.</p></main>`,
+${link ? '' : '<div class="card"><h2>عندكم مكتبة في جوال الأهل؟</h2><p>اربط هذا الجهاز فيها، وتوصله نفس المقاطع والأوقات.</p><button class="btn plain" data-a="join">عندي رمز عائلة</button></div>'}
+<p class="muted">احفظ الرمز، لأن استرجاعه يحتاج مسح بيانات التطبيق.</p></main>`,
 
   home: () => {
     const k = kid(), all = forKid(k), cats = CATS.filter((c) => all.some((v) => v.cat === c));
@@ -419,7 +432,7 @@ const V = {
     return `<main class="wrap kid"><div class="hero"><svg class="scene" viewBox="0 0 400 170" preserveAspectRatio="xMidYMax slice" aria-hidden="true">${SCENE[lookOf(k)]}</svg>
 <button class="pal" data-a="poke" aria-label="${PALS[palOf(k)].n}">${pal(palOf(k))}</button><h1 id="say">أهلًا ${esc(k.name)}</h1>
 <button class="round key" data-a="pin" aria-label="دخول الأهل">${ICON.lock}</button><button class="chip paint" data-a="look">غيّر الشكل</button></div>
-${S.kids.length > 1 ? `<div class="row wrapw">${S.kids.map((x) => `<button class="chip" data-a="who" data-v="${x.id}" aria-pressed="${x.id === k.id}">${esc(x.name)}</button>`).join('')}</div>` : ''}
+${choices().length > 1 ? `<div class="row wrapw">${choices().map((x) => `<button class="chip" data-a="who" data-v="${x.id}" aria-pressed="${x.id === k.id}">${esc(x.name)}</button>`).join('')}</div>` : ''}
 <div class="card time"><div class="row between"><span>باقي من وقتك اليوم</span><span>${minutes(Math.floor(l / 60))}</span></div><div class="bar"><i style="width:${Math.round(l / (k.mins * 60) * 100)}%"></i></div></div>
 ${cats.length > 1 ? `<div class="row wrapw">${['الكل', ...cats].map((c) => `<button class="chip" data-a="tab" data-v="${c}" aria-pressed="${c === tab}">${c}</button>`).join('')}</div>` : ''}
 ${list.length ? `<div class="grid">${list.map((v) => `<button class="vid" data-a="play" data-v="${v.id}"><img src="${esc(pic(v))}" alt="" loading="lazy"><span class="two" dir="auto">${esc(v.title)}</span></button>`).join('')}</div>` : '<div class="card"><h2>ما فيه فيديوهات إلى الآن</h2><p>اطلب من أهلك يضيفون لك.</p></div>'}</main>`;
@@ -453,7 +466,7 @@ ${list.length ? `<div class="grid">${list.map((v) => `<button class="vid" data-a
       : b === 'hours' ? ['مو وقت المشاهدة', 'فيديوهاتك تنتظرك ' + (early ? 'اليوم' : 'بكرة') + ' الساعة ' + hour(k.from)]
       : ['خلص وقت اليوم', 'فيديوهاتك تنتظرك بكرة الساعة ' + hour(k.from)];
     return `<main class="wrap kid"><div class="bye"><div class="nap"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M60 6a44 44 0 1 0 30 72a41 41 0 0 1 -30 -72Z" fill="#FFE066"/></svg>${pal(palOf(k), true)}</div><h1>${h}</h1><p>${p}</p></div>
-${S.kids.length > 1 ? `<div class="row wrapw" style="justify-content:center">${S.kids.map((x) => `<button class="chip" style="color:#14213D" data-a="who" data-v="${x.id}" ${x.id === k.id ? 'hidden' : ''}>${esc(x.name)}</button>`).join('')}</div>` : ''}
+${choices().length > 1 ? `<div class="row wrapw" style="justify-content:center">${choices().map((x) => `<button class="chip" style="color:#14213D" data-a="who" data-v="${x.id}" ${x.id === k.id ? 'hidden' : ''}>${esc(x.name)}</button>`).join('')}</div>` : ''}
 <button class="btn" style="background:rgba(255,255,255,.18)" data-a="pin">دخول الأهل</button></main>`;
   },
 
@@ -461,20 +474,21 @@ ${S.kids.length > 1 ? `<div class="row wrapw" style="justify-content:center">${S
     const k = kid(), days = [...Array(7)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 6 + i); return d; });
     const m = days.map((d) => Math.round(watched(k, dayKey(d)) / 60)), max = Math.max(30, ...m), sum = m.reduce((a, b) => a + b, 0);
     const plays = {};
-    for (const d of days) for (const [id, n] of Object.entries(S.log[dayKey(d)]?.[k.id]?.plays || {})) plays[id] = (plays[id] || 0) + n;
+    for (const d of days) for (const x of logs(k, dayKey(d))) for (const [id, n] of Object.entries(x.plays || {})) plays[id] = (plays[id] || 0) + n;
     const best = Object.entries(plays).sort((a, b) => b[1] - a[1])[0], bv = best && S.videos.find((v) => v.id === best[0]);
     const bad = S.videos.filter((v) => v.bad), pend = S.pending.filter((v) => !v.bad).length;
     return `<main class="wrap adult"><div class="row between"><h1>لوحة الأهل</h1><button class="chip" data-a="exit">شاشة الطفل</button></div>
 <div class="row wrapw">${S.kids.map((x) => `<button class="chip" data-a="pick" data-v="${x.id}" aria-pressed="${x.id === k.id}">${esc(x.name)}</button>`).join('')}<button class="chip edge" data-a="newkid">أضف طفل</button></div>
 ${pend ? `<button class="card dark" data-a="review"><b>${pend}</b><span class="grow"><strong>مقاطع تنتظر موافقتك</strong><span class="muted">ما تظهر للطفل قبل ما توافق</span></span></button>` : ''}
-${S.requests.map((r, i) => { const v = S.videos.find((x) => x.id === r.id), c = S.kids.find((x) => x.id === r.kid); return v && c ? `<div class="card alert"><p><strong>طلب من ${esc(c.name)}</strong><br>مقطع يشبه: ${esc(v.title)}</p><div class="row wrapw">${kindOf(v.id) === 'fm' ? '' : `<a class="btn small" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(v.ch)}">ابحث في يوتيوب</a>`}<button class="btn small plain" data-a="seen" data-v="${i}">تم</button></div></div>` : ''; }).join('')}
+${S.requests.map((r) => { const v = S.videos.find((x) => x.id === r.id), c = S.kids.find((x) => x.id === r.kid); return v && c ? `<div class="card alert"><p><strong>طلب من ${esc(c.name)}</strong><br>مقطع يشبه: ${esc(v.title)}</p><div class="row wrapw">${kindOf(v.id) === 'fm' ? '' : `<a class="btn small" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(v.ch)}">ابحث في يوتيوب</a>`}<button class="btn small plain" data-a="seen" data-v="${r.kid}|${r.id}">تم</button></div></div>` : ''; }).join('')}
 ${bad.length ? `<button class="card alert" style="text-align:start" data-a="library"><strong>${num(bad.length, 'مقطع واحد ما عاد يشتغل', 'مقطعان ما عاد يشتغلان', 'مقاطع ما عادت تشتغل', 'مقطعًا ما عاد يشتغل')}</strong><span>انحذف من يوتيوب أو منعه صاحبه. اضغط لتحذفه أو تبدله.</span></button>` : ''}
 <div class="card"><div class="row between"><h2>آخر 7 أيام</h2><strong>${sum ? minutes(sum) : 'لا توجد مشاهدة'}</strong></div>
 <div class="chart">${m.map((x, i) => `<div><i class="${i === 6 ? 'today' : ''}" style="height:${Math.round(x / max * 92)}px" title="${x} دقيقة"></i>${days[i].toLocaleDateString('ar', { weekday: 'short' })}</div>`).join('')}</div>
 ${bv ? `<p class="muted">الأكثر تكرارًا: ${esc(bv.title)}، ${num(best[1], 'مرة واحدة', 'مرتين', 'مرات', 'مرة')}</p>` : ''}</div>
 <div class="pair"><button class="btn ok" data-a="add">أضف مقطع</button><button class="btn plain" data-a="rules">الوقت والضوابط</button><button class="btn plain" data-a="library">المكتبة</button><button class="btn plain" data-a="backup">نقل المكتبة</button></div>
-<div class="card"><div class="row between"><div><h2>عندي YouTube Premium</h2><p class="muted">يقلل الإعلانات إذا كان حسابك مفتوحًا في نفس المتصفح</p></div><button class="sw good" role="switch" aria-checked="${!!S.prem}" aria-label="عندي YouTube Premium" data-a="prem"><i></i></button></div>${S.prem ? `<a class="btn small plain" target="_blank" rel="noopener" href="https://www.youtube.com/">سجّل دخولك في يوتيوب</a><p class="muted">على الآيفون والآيباد: الإعدادات، ثم التطبيقات، ثم Safari، وأوقف «منع التتبع عبر المواقع». وافتح التطبيق من Safari نفسه.</p>` : ''}</div>
-<div class="card row between" style="flex-direction:row"><div><h2>إيقاف المشاهدة الآن</h2><p class="muted">على هذا الجهاز</p></div><button class="sw" role="switch" aria-checked="${!!S.paused}" aria-label="إيقاف المشاهدة الآن" data-a="pause"><i></i></button></div></main>`;
+<button class="card row between" style="flex-direction:row;text-align:start" data-a="family"><span><strong>أجهزة العائلة</strong><br><span class="muted">${link ? syncLine() : 'اربط جوالك بأجهزة أطفالك'}</span></span>${ICON.back}</button>
+${premCard()}
+<div class="card row between" style="flex-direction:row"><div><h2>إيقاف المشاهدة الآن</h2><p class="muted">${link ? 'على كل أجهزة العائلة' : 'على هذا الجهاز'}</p></div><button class="sw" role="switch" aria-checked="${!!S.paused}" aria-label="إيقاف المشاهدة الآن" data-a="pause"><i></i></button></div></main>`;
   },
 
   add: () => {
@@ -484,11 +498,11 @@ ${bv ? `<p class="muted">الأكثر تكرارًا: ${esc(bv.title)}، ${num(b
 <button class="btn" ${view.busy ? 'disabled' : ''}>${view.busy ? 'لحظة...' : 'اقرأ الرابط'}</button>${view.err ? `<p role="alert" style="color:var(--red);font-weight:600">${esc(view.err)}</p>` : ''}</form>
 ${view.list ? '<div class="screen"><div id="yt"></div></div>' : ''}
 ${f ? `<form class="card" data-f="keep"><img class="pic" src="${esc(pic(f))}" alt="" ${f.tall ? 'style="object-fit:contain"' : ''}>${kindOf(f.id) === 'yt' ? `<h2>${esc(f.title)}</h2>` : `<label class="field">اسم المقطع<input id="title" name="title" maxlength="80" value="${esc(f.title)}" placeholder="مثال: جدي يحكي قصة" required></label>`}<p class="muted">${esc(from(f))}</p>${pickers()}
-${kindOf(f.id) === 'tt' && !S.tt ? '<label class="row" style="align-items:flex-start;font-weight:600"><input type="checkbox" name="tt" required style="width:24px;height:24px;flex:none">تيك توك يشترط عمر 13 سنة أو أكثر خارج نسخته للأطفال. أنا ولي الأمر، وأعرضه لطفلي على مسؤوليتي.</label>' : ''}<button class="btn ok" ${view.saving ? 'disabled' : ''}>احفظ في المكتبة</button></form>` : view.list ? '' : `<div class="card"><h2>فيديو من جوالك</h2><p>ينحفظ في هذا الجهاز فقط، وما يرتفع لأي مكان.</p><label class="btn plain">${view.reading ? 'لحظة...' : 'اختر فيديو'}<input id="clip" type="file" accept="video/*" style="position:absolute;opacity:0;width:1px;height:1px"></label></div>`}</main>`;
+${kindOf(f.id) === 'tt' && !S.tt ? '<label class="row" style="align-items:flex-start;font-weight:600"><input type="checkbox" name="tt" required style="width:24px;height:24px;flex:none">تيك توك يشترط عمر 13 سنة أو أكثر خارج نسخته للأطفال. أنا ولي الأمر، وأعرضه لطفلي على مسؤوليتي.</label>' : ''}<button class="btn ok" ${view.saving ? 'disabled' : ''}>احفظ في المكتبة</button></form>` : view.list ? '' : `<div class="card"><h2>فيديو من جوالك</h2><p>${link ? 'يرتفع لمخزن عائلتك الخاص، ويوصل أجهزة الأطفال. الحد 50 ميجا للفيديو، والأكبر يبقى في هذا الجهاز.' : 'ينحفظ في هذا الجهاز فقط، وما يرتفع لأي مكان.'}</p><label class="btn plain">${view.reading ? 'لحظة...' : 'اختر فيديو'}<input id="clip" type="file" accept="video/*" style="position:absolute;opacity:0;width:1px;height:1px"></label></div>`}</main>`;
   },
 
   review: () => {
-    const q = S.pending.filter((v) => !v.bad), v = q[0];
+    const q = S.pending.filter((v) => !v.bad), v = q[0]; view.shown = v?.id;
     if (!v) return `<main class="wrap adult">${top_('مقاطع تنتظر موافقتك')}<div class="card"><h2>راجعتها كلها</h2><p>المقاطع اللي وافقت عليها صارت في شاشة الطفل.</p><button class="btn" data-a="parent">لوحة الأهل</button></div></main>`;
     return `<main class="wrap adult">${top_('مقاطع تنتظر موافقتك')}<p class="muted">باقي ${num(q.length, 'مقطع واحد', 'مقطعان', 'مقاطع', 'مقطعًا')}</p>
 <form class="card" data-f="approve">${view.preview ? '<div class="screen"><div id="yt"></div></div>' : `<img class="pic" src="${esc(pic(v))}" alt="">`}
@@ -498,7 +512,7 @@ ${view.preview ? '' : '<button type="button" class="btn plain" data-a="preview">
   },
 
   library: () => `<main class="wrap adult">${top_('المكتبة')}<p class="muted">اضغط اسم الطفل عشان تظهر له المقطع أو تخفيه عنه.</p>
-${S.videos.length ? S.videos.map((v) => `<div class="card ${v.bad ? 'alert' : ''}"><div class="lib"><img src="${esc(pic(v))}" alt="" loading="lazy"><div><strong class="two" dir="auto">${esc(v.title)}</strong><span class="muted">${v.bad ? 'ما عاد يشتغل' : esc(v.cat) + '، ' + esc(v.ch)}</span></div></div>
+${S.videos.length ? S.videos.map((v) => `<div class="card ${v.bad ? 'alert' : ''}"><div class="lib"><img src="${esc(pic(v))}" alt="" loading="lazy"><div><strong class="two" dir="auto">${esc(v.title)}</strong><span class="muted">${v.bad ? 'ما عاد يشتغل' : esc(v.cat) + '، ' + esc(v.ch)}${link && kindOf(v.id) === 'fm' && !v.up ? v.big || !have.has(v.id) ? '، في جهاز واحد فقط' : '، يرتفع الحين' : ''}</span></div></div>
 <div class="row wrapw">${S.kids.map((k) => `<button class="chip edge" data-a="assign" data-v="${v.id}" data-k="${k.id}" aria-pressed="${v.kids.includes(k.id)}">${esc(k.name)}</button>`).join('')}<button class="btn small danger" data-a="remove" data-v="${v.id}">${view.sure === v.id ? 'أكيد؟ احذف' : 'حذف'}</button></div></div>`).join('') : '<div class="card"><p>المكتبة فاضية.</p><button class="btn ok" data-a="add">أضف مقطع</button></div>'}</main>`,
 
   rules: () => {
@@ -514,7 +528,7 @@ ${!view.fresh && S.kids.length > 1 ? `<button class="btn danger" data-a="delkid"
   },
 
   backup: () => `<main class="wrap adult">${top_('نقل المكتبة')}<div class="card"><h2>من هذا الجهاز</h2><p>احفظ ملفًا فيه المقاطع والأطفال والضوابط، ثم أرسله لجهازك الثاني. فيديوهات جوالك ما تدخل في الملف، أضفها في كل جهاز.</p><button class="btn" data-a="export">احفظ الملف</button></div>
-<div class="card"><h2>إلى هذا الجهاز</h2><p>الملف يستبدل كل الموجود هنا، ويستخدم رمز الأهل اللي في الجهاز الأول.</p><label class="field">اختر الملف<input id="file" type="file" accept=".json,application/json" style="padding:12px"></label></div></main>`
+<div class="card"><h2>إلى هذا الجهاز</h2><p>الملف يستبدل ${link ? 'المكتبة في كل أجهزة العائلة' : 'كل الموجود هنا'}، ويستخدم رمز الأهل اللي في الجهاز الأول.</p><label class="field">اختر الملف<input id="file" type="file" accept=".json,application/json" style="padding:12px"></label></div></main>`
 };
 const dayTime = () => { const n = new Date(); return String(n.getHours()).padStart(2, '0') + ':' + String(n.getMinutes()).padStart(2, '0'); };
 function nextUp(k, id) {
@@ -546,6 +560,8 @@ function boing() {
 function hop(el) { if (!el) return; el.classList.remove('hop'); void el.offsetWidth; el.classList.add('hop'); }
 function go(name, extra = {}) {
   stopPlayer();
+  // جهاز الطفل ما فيه لوحة تحكم، لأن التحكم من جوال الأهل.
+  if (isChild() && ['parent', 'add', 'review', 'library', 'rules', 'backup', 'family'].includes(name)) name = 'gadget';
   if (['home', 'look'].includes(name) && blocked(kid())) name = 'end';
   view = { name, ...extra };
   draw(); scrollTo(0, 0);
@@ -624,13 +640,13 @@ const A = {
     const b = document.querySelector(`.slide[data-i="${view.list.findIndex((v) => v.id === view.id)}"] .ask`);
     b.disabled = true; b.textContent = 'وصل طلبك لأهلك';
   },
-  seen: (v) => { S.requests.splice(+v, 1); save(); draw(); },
+  seen: (v) => { S.requests = S.requests.filter((r) => r.kid + '|' + r.id !== v); save(); draw(); },
   prem: () => { S.prem = !S.prem; save(); draw(); },
   pause: () => { S.paused = !S.paused; save(); draw(); },
   tk: (v, b) => { const i = view.kids.indexOf(v); if (i < 0) view.kids.push(v); else view.kids.splice(i, 1); press(b, i < 0); },
   tc: (v, b) => { view.cat = v; b.parentNode.querySelectorAll('button').forEach((x) => press(x, x === b)); },
-  preview: () => { view.preview = true; draw(); mount({ videoId: S.pending.find((v) => !v.bad).id, playerVars: { autoplay: 1 } }); },
-  reject: () => { const v = S.pending.find((x) => !x.bad); S.pending = S.pending.filter((x) => x !== v); save(); go('review', { kids: view.kids, cat: view.cat }); },
+  preview: () => { view.preview = true; draw(); mount({ videoId: view.shown, playerVars: { autoplay: 1 } }); },
+  reject: () => { const v = S.pending.find((x) => x.id === view.shown); if (v) S.pending = S.pending.filter((x) => x !== v); save(); go('review', { kids: view.kids, cat: view.cat }); },
   assign: (v, b) => { const x = S.videos.find((y) => y.id === v), k = b.dataset.k, i = x.kids.indexOf(k); if (i < 0) x.kids.push(k); else x.kids.splice(i, 1); save(); press(b, i < 0); },
   remove: (v) => {
     if (view.sure !== v) { view.sure = v; return draw(); }
@@ -646,7 +662,7 @@ const A = {
   },
   export: () => {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...S, videos: S.videos.filter((v) => kindOf(v.id) !== 'fm') })], { type: 'application/json' }));
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...S, far: undefined, videos: S.videos.filter((v) => kindOf(v.id) !== 'fm') })], { type: 'application/json' }));
     a.download = 'kids-library.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
 };
@@ -711,7 +727,7 @@ const F = {
     if (file) {
       if (view.saving) return;
       view.saving = true; toast('نحفظ الفيديو...');
-      try { await files('readwrite', (s) => s.put(file, f.id)); navigator.storage?.persist?.().catch(() => {}); }
+      try { await files('readwrite', (s) => s.put(file, f.id)); have.add(f.id); navigator.storage?.persist?.().catch(() => {}); }
       catch { mine.saving = false; return toast('ما فيه مساحة كافية في الجهاز لهذا الفيديو'); }
     }
     S.videos.unshift({ ...f, cat: mine.cat, kids: [...mine.kids], at: Date.now() });
@@ -720,7 +736,8 @@ const F = {
   },
   approve: () => {
     if (!view.kids.length) return toast('اختر طفلًا واحدًا على الأقل');
-    const v = S.pending.find((x) => !x.bad);
+    const v = S.pending.find((x) => x.id === view.shown);
+    if (!v) return go('review', { kids: view.kids, cat: view.cat });
     S.pending = S.pending.filter((x) => x !== v);
     if (!known(v.id)) S.videos.unshift({ ...v, cat: view.cat, kids: [...view.kids] });
     save(); go('review', { kids: view.kids, cat: view.cat });
@@ -762,7 +779,7 @@ app.addEventListener('change', async (e) => {
     // فيديوهات العائلة ما تنتقل بالملف، فنبقي الموجود منها في هذا الجهاز.
     const ids = d.kids.map((k) => k.id), own = S.videos.filter((v) => kindOf(v.id) === 'fm').map((v) => { const ks = v.kids.filter((k) => ids.includes(k)); return { ...v, kids: ks.length ? ks : ids }; });
     d.videos = [...own, ...d.videos.filter((v) => kindOf(v.id) !== 'fm')];
-    S = d; save(); go('parent'); toast('انتقلت المكتبة');
+    d.far = S.far; S = d; save(); go('parent'); toast('انتقلت المكتبة');
   } catch { toast('الملف غير صالح'); }
 });
 addEventListener('keydown', (e) => {
@@ -770,12 +787,17 @@ addEventListener('keydown', (e) => {
   if (/^[0-9]$/.test(e.key)) key(e.key); else if (e.key === 'Backspace') key('x'); else if (e.key === 'Escape') A.closepin();
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { hiddenAt = Date.now(); if (unsaved) { unsaved = 0; save(); } return; }
-  if (!S) return;
+  if (document.hidden) { hiddenAt = Date.now(); if (unsaved) { unsaved = 0; save(); } sync(); return; }
+  if (!S?.kids.length) return;
+  sync();
   const kidView = ['home', 'look', 'play', 'done', 'end'].includes(view.name);
   if (!kidView && Date.now() - hiddenAt > LOCK_AFTER) go('home');
   else if ((view.name === 'home' || view.name === 'end') && !document.querySelector('.pin')) go('home');
 });
-setInterval(() => { if ((view.name === 'home' && blocked(kid())) || (view.name === 'end' && !blocked(kid()))) { if (!document.querySelector('.pin')) go('home'); } }, 15000);
+setInterval(() => { if (S?.kids.length && ((view.name === 'home' && blocked(kid())) || (view.name === 'end' && !blocked(kid())))) { if (!document.querySelector('.pin')) go('home'); } }, 15000);
 
-if (S) { go('home'); refresh(); tidy(); } else draw();
+// يبدأ من start() بعد ما يحمّل sync.js.
+function start() {
+  if (S?.kids.length) { go('home'); scan().then(() => { if (link) { if (view.name === 'home') draw(); sync(); } }); refresh(); tidy(); }
+  else if (S) A.retry(); else draw();
+}
