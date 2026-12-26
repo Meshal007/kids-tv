@@ -199,7 +199,7 @@ function heart() {
   const on = (S.fav[kid().id] || []).includes(view.id), b = $('love');
   press(b, on); b.querySelector('svg').setAttribute('fill', on ? '#FF5A6E' : 'none');
   const asked = S.requests.some((r) => r.kid === kid().id && r.id === view.id), l = $('like');
-  l.disabled = asked; l.textContent = asked ? 'وصل' : 'مثله'; l.setAttribute('aria-label', asked ? 'وصل طلبك لأهلك' : 'أبي مثل هذا');
+  l.disabled = asked; l.innerHTML = asked ? 'وصل<br>لأهلك' : 'أبي<br>مثله'; l.setAttribute('aria-label', asked ? 'وصل طلبك لأهلك' : 'أبي مثل هذا');
 }
 // يحسب مقاس الفيديو حسب الشاشة الفعلية، ويعيد الحساب عند تدوير الجوال أو فتحه وطيه.
 function layout() {
@@ -229,8 +229,9 @@ function layout() {
 }
 // ثلاثة مشغلات بنفس الأوامر: يوتيوب، وتيك توك، وفيديو العائلة. واحد منها فقط يشتغل.
 function onState(d) {
-  const k = kid(), pp = $('pp');
-  if (pp && d !== 3) { pp.innerHTML = d === 1 ? ICON.stop : ICON.play; pp.setAttribute('aria-label', d === 1 ? 'إيقاف مؤقت' : 'تشغيل'); }
+  const k = kid();
+  if (d !== 3) mark();
+  if (d === 1 && hush && !autoNo) setTimeout(() => loud(true), 400);
   if (d === 1 && !now.counted) { now.counted = true; fails = 0; const p = logOf(k).plays, id = now.v.id; p[id] = (p[id] || 0) + 1; save(); }
   if (d === 0 && now.counted) {
     if (blocked(k)) go('end');
@@ -245,16 +246,40 @@ function onFail(code, gone) {
   if (n && ++fails < 2) step(1); else { fails = 0; go('home'); }
   toast('مقطع ما اشتغل، رمز الخطأ ' + code);
 }
-// المتصفح أحيانًا يمنع التشغيل بالصوت، فنبدأ بدون صوت ونعرض زر الصوت.
-function quiet(t) {
-  if (view.name !== 'play' || now !== t || t.counted || !player?.mute) return;
-  try { player.mute(); player.playVideo(); } catch {}
-  $('snd').hidden = false;
+// الصوت شغال دائمًا. إذا منعه المتصفح أول مرة، يبدأ المقطع صامتًا ثم نرجع الصوت لحالنا،
+// وإذا رفض المتصفح ننتظر أول لمسة في أي مكان. وقتها يتحول زر التشغيل إلى سماعة.
+let hush = false, autoNo = false, loudAt = 0;
+function mark() {
+  const pp = $('pp'); if (!pp) return;
+  const on = player?.getPlayerState?.() === 1;
+  pp.innerHTML = hush ? ICON.sound : on ? ICON.stop : ICON.play;
+  pp.setAttribute('aria-label', hush ? 'شغّل الصوت' : on ? 'إيقاف مؤقت' : 'تشغيل');
 }
+function quiet(t, tries = 0) {
+  if (view.name !== 'play' || now !== t || t.counted || !player?.mute) return;
+  // مقطع يحمّل ببطء مو ممنوع، فننتظره بدون ما نقطع صوته.
+  if (player.getPlayerState?.() === 3 && tries < 6) return void setTimeout(quiet, 1500, t, tries + 1);
+  hush = true;
+  try { player.mute(); player.playVideo(); } catch {}
+  mark();
+}
+function loud(auto) {
+  if (!hush || !player) return;
+  const p = player, t = now;
+  try { p.unMute(); p.setVolume?.(100); p.playVideo(); } catch {}
+  hush = false; loudAt = Date.now(); mark();
+  if (auto) setTimeout(() => {
+    if (now !== t || player !== p || [0, 1, 3].includes(p.getPlayerState())) return;
+    autoNo = true; hush = true;
+    try { p.mute(); p.playVideo(); } catch {}
+    mark();
+  }, 900);
+}
+for (const n of ['touchend', 'click', 'keydown']) addEventListener(n, () => { if (view.name === 'play') loud(); }, true);
 function show(v) {
   const mine = view, t = now;
   try { alt?.destroy(); } catch {}
-  alt = null; $('snd').hidden = true;
+  alt = null; hush = false;
   const kind = kindOf(v.id);
   $('ytw').hidden = kind !== 'yt';
   if (kind !== 'yt') {
@@ -264,7 +289,7 @@ function show(v) {
     return;
   }
   player = ytP;
-  if (ytP?.loadVideoById) { ytP.loadVideoById(v.id); $('snd').hidden = !ytP.isMuted?.(); setTimeout(quiet, 2500, t); return; }
+  if (ytP?.loadVideoById) { ytP.loadVideoById(v.id); hush = !!ytP.isMuted?.(); mark(); setTimeout(quiet, 3000, t); return; }
   if (ytP || ytBusy) return;
   ytBusy = true;
   const mineYt = () => view === mine && kindOf(now.v.id) === 'yt';
@@ -299,13 +324,16 @@ function tikPlayer(v) {
   $('alt').replaceChildren(f);
   return { getPlayerState: () => state, playVideo: () => say('play'), pauseVideo: () => say('pause'), mute: () => say('mute'), unMute: () => say('unMute'), destroy: () => { removeEventListener('message', hear); f.remove(); } };
 }
+// عنصر واحد لكل فيديوهات العائلة: أول ضغطة من الطفل تسمح له بالصوت، ويبقى مسموحًا.
+const clip = document.createElement('video');
+clip.playsInline = true; clip.setAttribute('playsinline', '');
 function filePlayer(v) {
-  const el = document.createElement('video'), t = now; let url = '', dead = false;
-  const api = { getPlayerState: () => el.ended ? 0 : el.paused ? 2 : 1, playVideo: () => el.play().catch(() => {}), pauseVideo: () => el.pause(), mute: () => { el.muted = true; }, unMute: () => { el.muted = false; }, destroy: () => { dead = true; el.pause(); el.removeAttribute('src'); el.load(); el.remove(); if (url) URL.revokeObjectURL(url); } };
-  const on = (name, d) => el.addEventListener(name, () => { if (!dead && now === t) onState(d); });
-  el.playsInline = true; el.setAttribute('playsinline', ''); on('playing', 1); on('pause', 2); on('ended', 0);
-  el.addEventListener('click', () => A.toggle());
-  el.addEventListener('error', () => { if (!dead && now === t) onFail('ملف', false); });
+  const el = clip, t = now, off = new AbortController(); let url = '', dead = false;
+  const api = { getPlayerState: () => el.ended ? 0 : el.paused ? 2 : 1, playVideo: () => el.play().catch(() => {}), pauseVideo: () => el.pause(), mute: () => { el.muted = true; }, unMute: () => { el.muted = false; }, destroy: () => { dead = true; off.abort(); el.pause(); el.removeAttribute('src'); el.load(); el.remove(); if (url) URL.revokeObjectURL(url); } };
+  const on = (name, d) => el.addEventListener(name, () => { if (!dead && now === t) onState(d); }, { signal: off.signal });
+  el.muted = false; on('playing', 1); on('pause', 2); on('ended', 0);
+  el.addEventListener('click', () => A.toggle(), { signal: off.signal });
+  el.addEventListener('error', () => { if (!dead && now === t) onFail('ملف', false); }, { signal: off.signal });
   $('alt').replaceChildren(el);
   files('readonly', (s) => s.get(v.id)).then((b) => {
     if (dead) return;
@@ -353,6 +381,7 @@ addEventListener('keydown', (e) => { if (view.name === 'play' && ['ArrowDown', '
 // ---------- الشاشات ----------
 const ICON = {
   play: '<svg width="38" height="38" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.500v15l13-7.500z"/></svg>',
+  sound: '<svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.500v5h3.500L12 19V5L7.500 9.500zM15.500 9a4.500 4.500 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/></svg>',
   stop: '<svg width="38" height="38" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4h4.500v16H6zM13.500 4H18v16h-4.500z"/></svg>',
   down: '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 9l7 7 7-7"/></svg>',
   small: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>',
@@ -394,8 +423,7 @@ ${list.length ? `<div class="grid">${list.map((v) => `<button class="vid" data-a
 <div id="stage"><div id="ytw"><div id="yt"></div></div><div id="alt"></div></div></div>
 <div class="topbar"><button class="chip row" data-a="home">${ICON.back} رجوع</button><strong id="left">باقي ${minutes(Math.floor(left(k) / 60))}</strong></div>
 <div class="ctl"><button id="bk" data-a="home" aria-label="رجوع">${ICON.back}</button><button id="love" data-a="love" aria-label="أحب هذا المقطع"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#FF5A6E" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20Z"/></svg></button>
-<button class="big" id="pp" data-a="toggle" aria-label="تشغيل">${ICON.play}</button>${two ? `<button id="nx" data-a="step" data-v="1" aria-label="الفيديو التالي">${ICON.down}</button>` : ''}<button id="like" data-a="ask">مثله</button><button id="fs" data-a="full" aria-label="تكبير الشاشة">${ICON.full}</button></div>
-<button class="btn gold" id="snd" data-a="sound" hidden>شغّل الصوت</button></div><div id="safe" aria-hidden="true"></div>`;
+<button class="big" id="pp" data-a="toggle" aria-label="تشغيل">${ICON.play}</button>${two ? `<button id="nx" data-a="step" data-v="1" aria-label="الفيديو التالي">${ICON.down}</button>` : ''}<button id="like" data-a="ask"></button><button id="fs" data-a="full" aria-label="تكبير الشاشة">${ICON.full}</button></div></div><div id="safe" aria-hidden="true"></div>`;
   },
 
   done: () => `<main class="wrap kid"><h1>خلص المقطع</h1>
@@ -541,11 +569,14 @@ const A = {
   play: (v) => {
     const x = forKid(kid()).find((y) => y.id === v);
     const q = view.name === 'home' ? [...document.querySelectorAll('.vid')].map((b) => b.dataset.v) : view.q;
+    if (S.videos.some((y) => kindOf(y.id) === 'fm')) { clip.load(); clip.play().catch(() => {}); }
     if (x) play(x, q); else go('home');
   },
-  toggle: () => { try { player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo(); } catch {} },
+  toggle: () => {
+    if (Date.now() - loudAt < 700) return;
+    try { player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo(); } catch {}
+  },
   step: (v) => step(+v),
-  sound: (_, b) => { try { player.unMute(); player.setVolume?.(100); player.playVideo(); b.hidden = true; } catch {} },
   full: () => big(!view.max),
   love: () => {
     const f = (S.fav[kid().id] ??= []), i = f.indexOf(view.id);
@@ -553,7 +584,7 @@ const A = {
     save(); heart();
   },
   ask: () => {
-    S.requests.push({ kid: kid().id, id: view.id }); save(); heart();
+    S.requests.push({ kid: kid().id, id: view.id }); save(); heart(); toast('وصل طلبك لأهلك: تبي مقاطع مثل هذا');
     const b = document.querySelector(`.slide[data-i="${view.list.findIndex((v) => v.id === view.id)}"] .ask`);
     b.disabled = true; b.textContent = 'وصل طلبك لأهلك';
   },
