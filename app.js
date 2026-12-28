@@ -52,10 +52,12 @@ function logOf(k) {
   return (d[k.id] ??= { sec: 0, plays: {} });
 }
 function blocked(k) {
+  const n0 = need(k);
+  if (n0 === 'move') return n0;
   if (S.paused) return 'paused';
   const n = new Date(), t = String(n.getHours()).padStart(2, '0') + ':' + String(n.getMinutes()).padStart(2, '0');
   if (t < k.from || t >= k.to) return 'hours';
-  return left(k) <= 0 ? 'time' : '';
+  return left(k) <= 0 ? 'time' : n0;
 }
 function parseLink(text) {
   const m = String(text).match(/https?:\/\/\S+/);
@@ -146,6 +148,7 @@ function yt() {
   });
 }
 function stopPlayer() {
+  try { speechSynthesis.cancel(); } catch {}
   clearInterval(ticker); ticker = null;
   if (unsaved) { unsaved = 0; save(); }
   if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
@@ -380,7 +383,7 @@ function play(v, q) {
     let id = ''; try { id = player?.getVideoData?.().video_id || ''; } catch {}
     if (on && id && id !== view.id) { if (++stray >= 35 && (now.back = (now.back || 0) + 1) <= 2) { stray = 0; player.loadVideoById(view.id); } } else stray = 0;
     const b = blocked(k);
-    if (b === 'paused') return go('end');
+    if (b === 'paused' || b === 'move') return go('end');
     if (on) {
       logOf(k).sec++;
       if (++unsaved >= 5) { unsaved = 0; save(); }
@@ -389,7 +392,7 @@ function play(v, q) {
     // المقطع العادي يكمل بعد نهاية الوقت، والبث المباشر يوقف مباشرة لأنه ما ينتهي.
     if (b && (live || now.over >= GRACE)) return go('end');
     const t = document.getElementById('left');
-    if (t) t.textContent = b ? 'هذا آخر مقطع اليوم' : 'باقي ' + minutes(Math.floor(left(k) / 60));
+    if (t) t.textContent = b === 'tasks' ? 'بعد المقطع مهامك' : b ? 'هذا آخر مقطع اليوم' : 'باقي ' + minutes(Math.floor(left(k) / 60));
   }, 1000);
 }
 
@@ -417,6 +420,7 @@ const V = {
 <form class="card" data-f="setup">
 <label class="field">رمز الأهل، 4 أرقام<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required></label>
 <label class="field">اسم الطفل أو لقبه<input name="name" maxlength="20" required></label>
+<label class="field">عمر الطفل<select name="age" required><option value="">اختر العمر</option>${[3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => `<option value="${n}" ${0 === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
 <label class="field">الوقت اليومي بالدقائق<input name="mins" type="number" min="5" max="300" value="60" required></label>
 <button class="btn ok">ابدأ</button></form>
 ${link ? '' : '<div class="card"><h2>عندكم مكتبة في جوال الأهل؟</h2><p>اربط هذا الجهاز فيها، وتوصله نفس المقاطع والأوقات.</p><button class="btn plain" data-a="join">عندي رمز عائلة</button></div>'}
@@ -480,12 +484,13 @@ ${choices().length > 1 ? `<div class="row wrapw" style="justify-content:center">
     return `<main class="wrap adult"><div class="row between"><h1>لوحة الأهل</h1><button class="chip" data-a="exit">شاشة الطفل</button></div>
 <div class="row wrapw">${S.kids.map((x) => `<button class="chip" data-a="pick" data-v="${x.id}" aria-pressed="${x.id === k.id}">${esc(x.name)}</button>`).join('')}<button class="chip edge" data-a="newkid">أضف طفل</button></div>
 ${pend ? `<button class="card dark" data-a="review"><b>${pend}</b><span class="grow"><strong>مقاطع تنتظر موافقتك</strong><span class="muted">ما تظهر للطفل قبل ما توافق</span></span></button>` : ''}
-${S.requests.map((r) => { const v = S.videos.find((x) => x.id === r.id), c = S.kids.find((x) => x.id === r.kid); return v && c ? `<div class="card alert"><p><strong>طلب من ${esc(c.name)}</strong><br>مقطع يشبه: ${esc(v.title)}</p><div class="row wrapw">${kindOf(v.id) === 'fm' ? '' : `<a class="btn small" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(v.ch)}">ابحث في يوتيوب</a>`}<button class="btn small plain" data-a="seen" data-v="${r.kid}|${r.id}">تم</button></div></div>` : ''; }).join('')}
+${waitCards()}${S.requests.map((r) => { const v = S.videos.find((x) => x.id === r.id), c = S.kids.find((x) => x.id === r.kid); return v && c ? `<div class="card alert"><p><strong>طلب من ${esc(c.name)}</strong><br>مقطع يشبه: ${esc(v.title)}</p><div class="row wrapw">${kindOf(v.id) === 'fm' ? '' : `<a class="btn small" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(v.ch)}">ابحث في يوتيوب</a>`}<button class="btn small plain" data-a="seen" data-v="${r.kid}|${r.id}">تم</button></div></div>` : ''; }).join('')}
 ${bad.length ? `<button class="card alert" style="text-align:start" data-a="library"><strong>${num(bad.length, 'مقطع واحد ما عاد يشتغل', 'مقطعان ما عاد يشتغلان', 'مقاطع ما عادت تشتغل', 'مقطعًا ما عاد يشتغل')}</strong><span>انحذف من يوتيوب أو منعه صاحبه. اضغط لتحذفه أو تبدله.</span></button>` : ''}
 <div class="card"><div class="row between"><h2>آخر 7 أيام</h2><strong>${sum ? minutes(sum) : 'لا توجد مشاهدة'}</strong></div>
 <div class="chart">${m.map((x, i) => `<div><i class="${i === 6 ? 'today' : ''}" style="height:${Math.round(x / max * 92)}px" title="${x} دقيقة"></i>${days[i].toLocaleDateString('ar', { weekday: 'short' })}</div>`).join('')}</div>
 ${bv ? `<p class="muted">الأكثر تكرارًا: ${esc(bv.title)}، ${num(best[1], 'مرة واحدة', 'مرتين', 'مرات', 'مرة')}</p>` : ''}</div>
 <div class="pair"><button class="btn ok" data-a="add">أضف مقطع</button><button class="btn plain" data-a="rules">الوقت والضوابط</button><button class="btn plain" data-a="library">المكتبة</button><button class="btn plain" data-a="backup">نقل المكتبة</button></div>
+${actsCard()}
 <button class="card row between" style="flex-direction:row;text-align:start" data-a="family"><span><strong>أجهزة العائلة</strong><br><span class="muted">${link ? syncLine() : 'اربط جوالك بأجهزة أطفالك'}</span></span>${ICON.back}</button>
 ${premCard()}
 <div class="card row between" style="flex-direction:row"><div><h2>إيقاف المشاهدة الآن</h2><p class="muted">${link ? 'على كل أجهزة العائلة' : 'على هذا الجهاز'}</p></div><button class="sw" role="switch" aria-checked="${!!S.paused}" aria-label="إيقاف المشاهدة الآن" data-a="pause"><i></i></button></div></main>`;
@@ -519,6 +524,7 @@ ${S.videos.length ? S.videos.map((v) => `<div class="card ${v.bad ? 'alert' : ''
     const k = view.fresh ? { name: '', mins: 60, from: '08:00', to: '21:00' } : kid();
     return `<main class="wrap adult">${top_(view.fresh ? 'طفل جديد' : 'ضوابط ' + esc(k.name))}
 <form class="card" data-f="rules"><label class="field">الاسم أو اللقب<input name="name" maxlength="20" value="${esc(k.name)}" required></label>
+<label class="field">عمر الطفل<select name="age" required><option value="">اختر العمر</option>${[3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => `<option value="${n}" ${+k.age === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
 <label class="field">الوقت اليومي بالدقائق<input name="mins" type="number" min="5" max="300" value="${k.mins}" required></label>
 <div class="pair"><label class="field">من الساعة<input name="from" type="time" value="${k.from}" required></label><label class="field">إلى الساعة<input name="to" type="time" value="${k.to}" required></label></div>
 <label class="row" style="font-weight:600;min-height:44px"><input name="auto" type="checkbox" style="width:24px;height:24px;flex:none" ${k.auto !== false ? 'checked' : ''}>يشتغل المقطع اللي بعده لحاله</label>
@@ -542,7 +548,7 @@ function pickers() {
 }
 function draw() {
   app.innerHTML = V[view.name]();
-  const b = document.body, play = view.name === 'play', night = view.name === 'end', child = play || night || ['home', 'done', 'look'].includes(view.name);
+  const b = document.body, play = view.name === 'play', night = view.name === 'end', child = play || night || ['home', 'done', 'look', ...DO].includes(view.name);
   b.className = play ? 'cinema' : night ? 'night' : child ? 'child' : 'parent';
   const id = child ? lookOf(kid()) : 'sea', t = LOOKS[id];
   for (const [n, v] of [['--sky', t.bg], ['--deep', t.deep], ['--gold', child ? t.pop : '#FFB703'], ['--ink', child ? t.ink : '#14213D'], ['--tile', child ? tile(id, play || night ? 0.09 : 0.5) : 'none']]) b.style.setProperty(n, v);
@@ -558,11 +564,13 @@ function boing() {
   } catch {}
 }
 function hop(el) { if (!el) return; el.classList.remove('hop'); void el.offsetWidth; el.classList.add('hop'); }
+// الشاشة اللي لازم يشوفها الطفل بدل الرئيسية، أو فاضي إذا المشاهدة مفتوحة.
+function gate() { const b = blocked(kid()); return b === 'move' || b === 'tasks' ? 'todo' : b ? 'end' : ''; }
 function go(name, extra = {}) {
   stopPlayer();
   // جهاز الطفل ما فيه لوحة تحكم، لأن التحكم من جوال الأهل.
-  if (isChild() && ['parent', 'add', 'review', 'library', 'rules', 'backup', 'family'].includes(name)) name = 'gadget';
-  if (['home', 'look'].includes(name) && blocked(kid())) name = 'end';
+  if (isChild() && ['parent', 'add', 'review', 'library', 'rules', 'backup', 'family', 'acts', 'bank'].includes(name)) name = 'gadget';
+  if (['home', 'look', 'end'].includes(name)) name = gate() || (name === 'look' ? name : 'home');
   view = { name, ...extra };
   draw(); scrollTo(0, 0);
   if (name === 'play') heart();
@@ -671,7 +679,7 @@ const F = {
   setup: async (d) => {
     const id = uid();
     S = { v: 1, pin: await hash(d.pin), cur: id, paused: false, log: {}, fav: {}, requests: [],
-      kids: [{ id, name: d.name.trim() || 'طفلي', mins: +d.mins, from: '08:00', to: '21:00' }],
+      kids: [{ id, name: d.name.trim() || 'طفلي', age: +d.age, mins: +d.mins, from: '08:00', to: '21:00' }],
       videos: SEED.videos.map((v) => ({ ...v, kids: [id], at: Date.now() })), pending: SEED.pending.map((v) => ({ ...v, at: Date.now() })) };
     save(); go('home');
   },
@@ -744,7 +752,7 @@ const F = {
   },
   rules: (d) => {
     if (d.from >= d.to) return toast('وقت البداية لازم يكون قبل وقت النهاية');
-    const x = { name: d.name.trim(), mins: +d.mins, from: d.from, to: d.to, auto: !!d.auto };
+    const x = { name: d.name.trim(), age: +d.age, mins: +d.mins, from: d.from, to: d.to, auto: !!d.auto };
     if (!x.name) return toast('اكتب اسم الطفل');
     if (view.fresh) { const id = uid(); S.kids.push({ id, ...x }); S.cur = id; } else Object.assign(kid(), x);
     const fresh = view.fresh;
@@ -790,11 +798,11 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); if (unsaved) { unsaved = 0; save(); } sync(); return; }
   if (!S?.kids.length) return;
   sync();
-  const kidView = ['home', 'look', 'play', 'done', 'end'].includes(view.name);
+  const kidView = ['home', 'look', 'play', 'done', 'end', ...DO].includes(view.name);
   if (!kidView && Date.now() - hiddenAt > LOCK_AFTER) go('home');
-  else if ((view.name === 'home' || view.name === 'end') && !document.querySelector('.pin')) go('home');
+  else if (['home', 'end', 'todo'].includes(view.name) && !document.querySelector('.pin')) go('home');
 });
-setInterval(() => { if (S?.kids.length && ((view.name === 'home' && blocked(kid())) || (view.name === 'end' && !blocked(kid())))) { if (!document.querySelector('.pin')) go('home'); } }, 15000);
+setInterval(() => { if (S?.kids.length && ['home', 'end', 'todo'].includes(view.name) && (gate() || 'home') !== view.name && !document.querySelector('.pin')) go('home'); }, 15000);
 
 // يبدأ من start() بعد ما يحمّل sync.js.
 function start() {

@@ -30,7 +30,7 @@ function flat() {
   const m = new Map(), me = link.kid, mine = (k) => !me || k === me;
   if (isParent()) {
     order([...S.videos].reverse()); order(S.pending); order(S.kids);
-    if (S.pin) m.set('set main', { pin: S.pin, paused: !!S.paused, tt: !!S.tt });
+    if (S.pin) m.set('set main', { pin: S.pin, paused: !!S.paused, tt: !!S.tt, seen: !!S.seen, off: S.off || [] });
     for (const { id, look, pal, ...k } of S.kids) m.set('kid ' + id, k);
     for (const { id, ...v } of S.videos) m.set('video ' + id, v);
     for (const { id, ...v } of S.pending) m.set('pending ' + id, v);
@@ -38,7 +38,7 @@ function flat() {
   for (const k of S.kids) if (mine(k.id) && (k.look || k.pal)) m.set('look ' + k.id, { look: k.look, pal: k.pal });
   for (const [k, l] of Object.entries(S.fav)) if (mine(k)) for (const id of l) m.set('fav ' + k + '|' + id, {});
   for (const r of S.requests) if (mine(r.kid)) m.set('req ' + r.kid + '|' + r.id, {});
-  for (const [d, ks] of Object.entries(S.log)) for (const [k, x] of Object.entries(ks)) if (mine(k) && x.sec) m.set('log ' + d + '|' + k + '|' + link.dev, x);
+  for (const [d, ks] of Object.entries(S.log)) for (const [k, x] of Object.entries(ks)) if (mine(k) && (x.sec || x.done || x.ok || x.no)) m.set('log ' + d + '|' + k + '|' + link.dev, x);
   return m;
 }
 // يطبق عنصرًا وصل من جهاز ثاني.
@@ -52,13 +52,15 @@ function put(k, i, d) {
     const old = list[n] || {};
     const x = k === 'kid' ? { ...d, id: i, look: old.look, pal: old.pal } : { ...d, id: i };
     if (n >= 0) list[n] = x; else list.push(x);
-  } else if (k === 'set') { if (d) Object.assign(S, { pin: d.pin, paused: !!d.paused, tt: !!d.tt }); }
+  } else if (k === 'set') { if (d) Object.assign(S, { pin: d.pin, paused: !!d.paused, tt: !!d.tt, seen: !!d.seen, off: Array.isArray(d.off) ? d.off : [] }); }
   else if (k === 'look') { const x = S.kids.find((y) => y.id === a); if (x) { x.look = d?.look; x.pal = d?.pal; } }
   else if (k === 'fav') { const f = (S.fav[a] ??= []), n = f.indexOf(b); if (d && n < 0) f.push(b); if (!d && n >= 0) f.splice(n, 1); }
   else if (k === 'req') { const n = S.requests.findIndex((r) => r.kid === a && r.id === b); if (d && n < 0) S.requests.push({ kid: a, id: b }); if (!d && n >= 0) S.requests.splice(n, 1); }
   else if (k === 'log' && d && +d.sec >= 0) {
-    if (c === link.dev) (S.log[a] ??= {})[b] = { sec: +d.sec, plays: d.plays || {} };
-    else (((S.far ??= {})[a] ??= {})[b] ??= {})[c] = { sec: +d.sec, plays: d.plays || {} };
+    const x = { sec: +d.sec, plays: d.plays || {} };
+    for (const f of ['done', 'ok', 'no']) if (d[f] && typeof d[f] === 'object') x[f] = d[f];
+    if (c === link.dev) (S.log[a] ??= {})[b] = x;
+    else (((S.far ??= {})[a] ??= {})[b] ??= {})[c] = x;
   }
 }
 const STEP = { kid: 0, set: 1, video: 2, pending: 3, look: 4 };
@@ -117,7 +119,10 @@ function repaint() {
   if (document.querySelector('.pin')) return;
   const n = view.name;
   if (n === 'play') { if (!forKid(kid()).some((v) => v.id === view.id)) { go('home'); toast('أهلك غيّروا المكتبة'); } return; }
-  if (n === 'home' || n === 'end') { if (n === 'end' || blocked(kid())) return go('home'); return draw(); }
+  if (['home', 'end', 'todo'].includes(n)) return (gate() || 'home') === n ? draw() : go('home');
+  if (n === 'act') { if (gate() !== 'todo') go('home'); return; }
+  if (n === 'yay') { if (view.wait && !gate()) go('home'); return; }
+  if (n === 'acts') { if (!/INPUT|SELECT/.test(document.activeElement?.tagName)) { const y = scrollY; draw(); scrollTo(0, y); } return; }
   if (n === 'parent' || (n === 'library' && !view.sure) || n === 'gadget' || (n === 'review' && !view.preview && !S.pending.some((v) => !v.bad && v.id === view.shown))) draw();
 }
 // تنادى بعد كل حفظ. وقت العرض يكفي الإرسال كل 15 ثانية.
@@ -219,7 +224,7 @@ ${l ? l.map((d) => `<div class="card row between" style="flex-direction:row"><di
   },
   gadget: () => `<main class="wrap adult"><div class="row between"><h1>هذا الجهاز</h1><button class="chip" data-a="exit">شاشة الطفل</button></div>
 <div class="card"><h2>مربوط بحساب العائلة</h2><p>${esc(S.kids.find((k) => k.id === link?.kid)?.name || 'جهاز مشترك للأطفال')}</p><p class="muted">${syncLine()}</p><p>إضافة المقاطع وتغيير الوقت من جوال الأهل.</p></div>
-${premCard()}
+${waitCards()}${premCard()}
 <button class="btn danger" data-a="leave">${view.sure ? 'أكيد؟ افصل هذا الجهاز' : 'افصل هذا الجهاز'}</button></main>`
 });
 Object.assign(A, {

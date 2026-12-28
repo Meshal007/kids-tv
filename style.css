@@ -131,3 +131,12 @@ body.cinema{background:var(--deep);color:#fff;position:fixed;inset:0;overflow:hi
 .tall #bk{background:#fff;color:var(--ink)}
 @media(max-height:360px){.tall .ctl{gap:6px}}
 [hidden]{display:none!important}
+.todo{display:grid;gap:12px}.todo button{display:flex;align-items:center;gap:14px;text-align:start;background:#fff;color:var(--ink);border-radius:22px;padding:14px 16px;min-height:76px;width:100%}.todo b{display:block;font-size:20px;line-height:1.4}.todo small{font-size:15px}.todo .ic{font-size:34px;flex:none;width:48px;text-align:center}.todo .ok{opacity:.75}
+.doing{display:grid;justify-items:center;gap:14px;text-align:center;background:#fff;color:var(--ink);border-radius:28px;padding:22px 18px}.doing h1{font-size:28px;line-height:1.4}.doing p{font-size:20px;line-height:1.6;max-width:32ch}.muted2{font-size:16px}
+.coach{width:min(42vw,170px)}.coach svg{width:100%;height:auto;display:block}.huge{min-height:68px;font-size:24px;min-width:200px}.clock{font-size:72px;line-height:1.1}#cue{font-size:28px;font-weight:700}
+.hear{display:inline-flex;align-items:center;gap:8px;border:2px solid currentColor}.hear svg{width:24px;height:24px}.stars{font-size:44px}
+.opts{display:grid;gap:12px;width:100%;max-width:460px}.opts button{min-height:68px;border-radius:20px;background:var(--gold);color:var(--ink);font-size:24px;font-weight:700}.opts button:disabled{opacity:.3}.opts .yes{outline:5px solid #1B9C5A}.opts.pics{grid-template-columns:repeat(3,1fr)}.opts.pics button{min-height:112px;font-size:clamp(26px,9vw,54px);line-height:1.2;overflow-wrap:anywhere;padding:6px}
+@keyframes cj{50%{transform:translateY(-22px)}}@keyframes cs{0%,100%{transform:rotate(-8deg)}50%{transform:rotate(8deg)}}@keyframes cc{50%{transform:scale(1.1)}}
+.coach.jump{animation:cj .7s ease-in-out infinite}.coach.sway{animation:cs 1.3s ease-in-out infinite}.coach.calm{animation:cc 4s ease-in-out infinite}
+@media(prefers-reduced-motion:reduce){.coach{animation:none!important}}
+.line{flex:1;min-width:0;height:48px;border:1.5px solid #7C88A0;border-radius:14px;background:#fff;padding:0 14px;font-size:16px}
